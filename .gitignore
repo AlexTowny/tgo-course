@@ -7,6 +7,7 @@ __pycache__/
 CLAUDE.md
 tgo-course.code-workspace
 .venv/
+*.pt
 lectures/*/*.pptx
 lectures/*/assets/
 .~lock.*#
