@@ -61,14 +61,19 @@ def load_georeview(data_arg=None):
 
 
 def select_few_shot(validation):
-    """Первый пример каждого класса из validation: пять фиксированных пар."""
+    """По одному фиксированному короткому примеру на класс из validation.
+
+    Берём самый короткий отзыв класса длиной хотя бы 40 символов: он
+    представительный, но не раздувает контекст few-shot промпта.
+    """
     found = {}
     for row in validation:
         star = int(row["label"]) + 1
-        if star not in found:
-            found[star] = {"text": row["text"], "label": star}
-        if len(found) == len(LABELS):
-            break
+        text = row["text"].strip()
+        if len(text) < 40:
+            continue
+        if star not in found or len(text) < len(found[star]["text"]):
+            found[star] = {"text": text, "label": star}
     missing = [label for label in LABELS if label not in found]
     if missing:
         raise RuntimeError(f"в validation нет примеров классов: {missing}")
@@ -192,7 +197,12 @@ def generate_raw(model, tokenizer, prompt_ids, device):
     lengths = [len(ids) for ids in prompt_ids]
 
     raw_answers = [""] * len(prompt_ids)
-    for batch in make_batches(lengths, max_batch, max_tokens):
+    # Сортируем по длине, чтобы в батч попадали промпты близкого размера:
+    # меньше паддинга и вычислений, ответы возвращаются на исходные места.
+    order = sorted(range(len(prompt_ids)), key=lambda idx: lengths[idx])
+    sorted_lengths = [lengths[idx] for idx in order]
+    for batch_pos in make_batches(sorted_lengths, max_batch, max_tokens):
+        batch = [order[pos] for pos in batch_pos]
         max_len = max(lengths[i] for i in batch)
         input_ids = torch.full(
             (len(batch), max_len), pad_id, dtype=torch.long
