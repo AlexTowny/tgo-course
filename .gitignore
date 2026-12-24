@@ -17,3 +17,5 @@ assignments/*/solution/
 !*/artifacts/*.csv
 !assignments/*/examples/*.csv
 */corpus.txt
+
+lab05/data/
