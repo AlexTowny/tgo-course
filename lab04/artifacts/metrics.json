@@ -1,0 +1,88 @@
+{
+ "model": "Qwen/Qwen3-0.6B",
+ "dataset": "mteb/GeoreviewClassification",
+ "n_test": 24,
+ "fast": true,
+ "device": "cpu",
+ "class_counts": {
+  "1": 7,
+  "2": 6,
+  "3": 4,
+  "4": 4,
+  "5": 3
+ },
+ "few_shot_examples": [
+  {
+   "text": "Был сегодня и остался крайне не доволен!",
+   "label": 1
+  },
+  {
+   "text": "Неплохо, но повора не всегда приветствы.",
+   "label": 2
+  },
+  {
+   "text": ")\\n-Цена выше среднего.\\nСмотрите сами ;)",
+   "label": 3
+  },
+  {
+   "text": "Торговый центр классный, удобная парковка.",
+   "label": 4
+  },
+  {
+   "text": "Огонь Вагончик тронется Перон останется!",
+   "label": 5
+  }
+ ],
+ "modes": {
+  "zero_shot": {
+   "accuracy": 0.166667,
+   "f1_macro": 0.057143,
+   "f1_per_class": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.285714,
+    "5": 0.0
+   },
+   "mae_stars": 1.666667,
+   "invalid": 0,
+   "sec_per_example": 1.171315,
+   "prompt_tokens": 256.4,
+   "peak_memory_gb": 5.115
+  },
+  "few_shot": {
+   "accuracy": 0.375,
+   "f1_macro": 0.324434,
+   "f1_per_class": {
+    "1": 0.769231,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.352941,
+    "5": 0.5
+   },
+   "mae_stars": 0.875,
+   "invalid": 0,
+   "sec_per_example": 2.334958,
+   "prompt_tokens": 482.4,
+   "peak_memory_gb": 5.115
+  },
+  "adapter": {
+   "accuracy": 0.583333,
+   "f1_macro": 0.565873,
+   "f1_per_class": {
+    "1": 0.75,
+    "2": 0.222222,
+    "3": 0.25,
+    "4": 0.857143,
+    "5": 0.75
+   },
+   "mae_stars": 0.5,
+   "invalid": 0,
+   "sec_per_example": 1.464544,
+   "prompt_tokens": 256.4,
+   "peak_memory_gb": 5.115
+  }
+ },
+ "adapter_missing": false,
+ "adapter_available": true
+}
