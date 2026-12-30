@@ -5,14 +5,14 @@ flowchart LR
     Eval["Eval client<br/>container profile: eval"]
     Loader["Loader<br/>one-shot init container"]
     Ollama["Ollama server<br/>:11434"]
-    Model["qwen3:4b<br/>local GGUF model"]
+    Model["qwen3:4b-instruct<br/>local Qwen3-4B GGUF model"]
     GP[("Greenplum 7<br/>:5432<br/>analytics.events<br/>service.query_logs<br/>service.agent_steps")]
-    MLflow[("MLflow 2.22 server + UI<br/>:5000<br/>experiments + artifacts")]
+    MLflow[("MLflow 2.22 server + UI<br/>host :5001 -> container :5000<br/>experiments + artifacts")]
     Kaggle["Kaggle dataset<br/>retailrocket/ecommerce-dataset<br/>events.csv only"]
     Pull["ollama-pull<br/>one-shot init container"]
 
     User -->|"HTTP :8501"| UI
-    User -->|"HTTP :5000 MLflow UI"| MLflow
+    User -->|"HTTP MLflow UI"| MLflow
     UI -->|"HTTP JSON<br/>POST /api/v1/ask<br/>GET /api/v1/metrics, /api/v1/profiles"| Inf
     Eval -->|"HTTP JSON<br/>POST /api/v1/ask (client=eval)"| Inf
     Eval -->|"HTTP REST<br/>params, metrics, artifacts"| MLflow

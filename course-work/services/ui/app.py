@@ -296,7 +296,11 @@ def main() -> None:
             st.error(str(exc))
             st.stop()
 
-        selected_profile = st.selectbox("Inference profile", list(profiles))
+        profile_names = list(profiles)
+        default_index = profile_names.index("final") if "final" in profile_names else 0
+        selected_profile = st.selectbox(
+            "Inference profile", profile_names, index=default_index
+        )
         profile = profiles[selected_profile]
         st.caption(profile.get("description", ""))
         st.markdown(
