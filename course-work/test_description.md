@@ -7,11 +7,11 @@ This document lists every automated and integration check in the project, explai
 | Suite | Location | Command | Collected tests |
 |---|---|---|---:|
 | Inference unit tests | `services/inference/tests/` | `cd services/inference && uv run --python 3.12 --with-requirements requirements-dev.txt pytest -q tests` | 93 |
-| Evaluation metrics unit tests | `eval/tests/` | `cd eval && uv run --python 3.12 --with-requirements requirements.txt pytest -q tests` | 21 |
-| Reference SQL against Greenplum | `eval/validate_questions.py` | `docker-compose --profile tools run --rm --build validate-questions` | 40 SQL + 4 control questions |
+| Evaluation metrics unit tests | `eval/tests/` | `cd eval && uv run --python 3.12 --with-requirements requirements.txt pytest -q tests` | 31 |
+| Reference SQL against Greenplum | `eval/validate_questions.py` + `validate_chart_questions.py` | `docker-compose --profile tools run --rm --build validate-questions` / `validate-chart-questions` | 40 SQL + 4 control questions; 10 chart queries |
 | API/UI smoke checks | manual `curl` / Streamlit | see section 5 below | 9 scenarios |
 
-Unit tests use no network, no Ollama, and no live database: database results and LLM replies are replaced with fakes. The only test that executes real SQL against Greenplum is `validate-questions`; end-to-end behaviour is checked by the smoke scenarios.
+Unit tests use no network, no Ollama, and no live database: database results and LLM replies are replaced with fakes. The tests that execute real SQL against Greenplum are `validate-questions` and `validate-chart-questions`; end-to-end behaviour is checked by the smoke scenarios and evaluation runs.
 
 ---
 
@@ -131,6 +131,23 @@ These tests drive `run_agent` with `FakeLLM` objects and monkeypatched `run_read
 | `test_compute_metrics_rejects_empty_input` | `compute_metrics([])` raises `ValueError`. | Guards against division by zero / meaningless metrics. |
 | `test_question_set_is_valid_and_balanced` | Loads the real `eval/questions.jsonl`. | Asserts 44 unique questions, 6 `yes`, 6 `no`, 2 `unknown`, 29 `integer`, 1 `decimal`, and the six groups `basic_counts`, `filters`, `comparisons`, `advanced`, `item_properties`, `controls`. This keeps the dataset contract and answer balance from drifting. |
 
+### 2.1. Chart evaluation unit tests (`eval/tests/test_chart_metrics.py`)
+
+These tests exercise deterministic scoring of the separate 10-question chart set (`eval/chart_questions.jsonl`) and `eval/chart_metrics.py`:
+
+| Test | What it checks | Comment |
+|---|---|---|
+| `test_chart_question_set_has_ten_unique_questions` | Loads `chart_questions.jsonl`. | Asserts 10 unique ids `C01`–`C10`, chart types (5 bar, 4 line, 1 scatter), one hue question, one scatter with axis swap allowed, positive `expected_rows`, and groups covering events, prices, categories. |
+| `test_load_chart_questions_rejects_duplicate_ids` | JSONL with duplicate `C01`. | Raises `ValueError` so broken chart sets cannot be evaluated silently. |
+| `test_normalize_axis_value_supports_temporal_forms` | Month/day normalization of `datetime`, `date`, numeric month, month name, and ISO timestamp. | Confirms semantically equivalent month expressions such as `date_trunc(...)` and `EXTRACT(MONTH ...)` compare equal. |
+| `test_rows_match_accepts_reordered_and_aliased_monthly_data` | Candidate rows reordered, aliased column names, numeric month `6`, float count `5802.0`. | Matches reference rows by canonical `(x, y)` multiset instead of column/row order. |
+| `test_rows_match_rejects_wrong_values_and_missing_axis_column` | Wrong count or missing `month` column. | Returns `False` with a readable reason (`does not match` / `missing`). |
+| `test_rows_match_allows_swapped_axes_only_for_scatter` | Scatter question with x/y swapped. | Accepted only when `allow_swap=true`; rejected for other chart types. |
+| `test_rows_match_checks_hue_and_reference_column_order` | Hue question with `x, hue, y` reference rows. | Requires the hue column and compares `(month, event_type, count)` tuples; missing hue column fails. |
+| `test_extract_chart_tool_calls_and_match_chart_calls` | Trace messages containing `run_sql` and two `generate_chart` calls (dict and JSON-string arguments). | Extracts only chart calls, parses string arguments, and pairs each rendered chart with the matching tool call; unmatched chart gets `None`. |
+| `test_compute_chart_metrics_aggregates_checks_and_groups` | Two predictions with one correct and one failed data/PNG check. | Verifies `chart_accuracy=0.5`, per-check rates, chart call counters, latency/P95, token totals, and group accuracy. |
+| `test_compute_chart_metrics_rejects_empty_input` | Empty prediction list. | Raises `ValueError`. |
+
 ---
 
 ## 3. Reference SQL validation (`eval/validate_questions.py`)
@@ -153,12 +170,20 @@ The script connects directly to Greenplum as admin, sets `TIME ZONE 'UTC'`, iter
   - Q44 `COUNT(DISTINCT p.item_id)` joining `analytics.item_prices` and `analytics.item_categories`, expected `417053`.
 - Exit code is non-zero if any query fails or produces `MISMATCH`; success prints `Checked 40 reference queries, mismatches=0`.
 
+Chart reference SQL validation uses the analogous command:
+
+```bash
+docker-compose --profile tools run --rm --build validate-chart-questions
+```
+
+It checks all 10 rows of `eval/chart_questions.jsonl`: every reference query must execute, return exactly `expected_rows` rows, and have a numeric y column (the last column; third column for the hue question). Success prints `Checked 10 chart reference queries, mismatches=0`.
+
 ---
 
 ## 4. What the unit tests deliberately do not cover
 
-- No live Ollama generation: model quality is measured only by the evaluation run (`eval/run_eval.py`) against the HTTP API and logged to MLflow.
-- No live Greenplum execution in unit tests: `run_readonly_select` and the SQL guard are tested separately; the reference SQL script exercises real SQL, and the smoke checks below exercise the HTTP layer.
+- No live Ollama generation: model quality is measured only by the evaluation runs (`eval/run_eval.py` for the 44 numeric questions and `eval/run_chart_eval.py` for the 10 chart questions) against the HTTP API and logged to MLflow.
+- No live Greenplum execution in unit tests: `run_readonly_select` and the SQL guard are tested separately; the reference SQL scripts exercise real SQL, and the smoke checks below exercise the HTTP layer.
 - No Streamlit browser test: UI rendering is checked manually with the screenshot workflow.
 - Guardrail tests check rejection of known dangerous constructs; a novel read-only-but-expensive query is bounded by `statement_timeout` and the read-only role, not by the AST test suite.
 
@@ -182,3 +207,4 @@ These are run manually after rebuilding services (`docker-compose up -d --build 
 | Markdown + chart in UI | Ask the chart question in Streamlit | Answer is rendered as Markdown (`st.markdown`), the generated chart appears under it via HTTP `GET /api/v1/charts/<id>.png`, and the full trace includes the `generate_chart` tool message/step. |
 | Full trace in UI | Ask any question in Streamlit | Expander **Full LLM trace (messages and steps)** at the bottom shows all messages, tool calls/results, and per-step timings. |
 | MLflow run artifacts | After `eval --profiles baseline,prompt_v2,final` | Three runs in `retailrocket-agent-eval` with metrics (`accuracy`, `valid_query_rate`, latencies, tokens, group accuracy) and artifacts; `mlflow-export` writes them under `mlflow/export/`. |
+| Chart evaluation set | `docker-compose --profile eval run --rm --build chart-eval --profiles final` | 10 `generate_chart` questions scored from tool calls: `chart_accuracy`, `chart_generated_rate`, `chart_type_ok_rate`, `hue_ok_rate`, `rows_count_ok_rate`, `data_match_rate`, `png_ok_rate`, `markdown_ok_rate`; run logged to MLflow experiment `retailrocket-agent-chart-eval`; `mlflow-export-charts` writes `mlflow/export_charts/`. |

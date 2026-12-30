@@ -85,6 +85,11 @@ def main() -> int:
                 "p95_latency_ms": data.metrics.get("p95_latency_ms", ""),
                 "avg_total_tokens": data.metrics.get("avg_total_tokens", ""),
                 "service_failure_rate": data.metrics.get("service_failure_rate", ""),
+                "chart_accuracy": data.metrics.get("chart_accuracy", ""),
+                "chart_generated_rate": data.metrics.get("chart_generated_rate", ""),
+                "data_match_rate": data.metrics.get("data_match_rate", ""),
+                "png_ok_rate": data.metrics.get("png_ok_rate", ""),
+                "markdown_ok_rate": data.metrics.get("markdown_ok_rate", ""),
             }
         )
 

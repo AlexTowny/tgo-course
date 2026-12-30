@@ -332,20 +332,64 @@ curl -s http://localhost:8000/health
 
 Остановка: `docker-compose down` (с сохранением volume-ов) или `docker-compose down -v` (удалить данные и модель).
 
-### 5.3. Переменные окружения
+### 5.3. Ollama: контейнер или хостовый Ollama (GPU на macOS)
+
+По умолчанию в коде и `docker-compose.yml` используется **контейнер `ollama`**:
+`OLLAMA_BASE_URL=http://ollama:11434`. Это переносимый вариант: Ollama работает внутри Compose-сети и не требует установленного Ollama на хосте.
+
+На macOS Apple Silicon GPU (Metal) и Neural Engine нельзя пробросить в Linux-контейнер: Docker-контейнеры работают в Linux-VM (Colima/Virtualization.framework), которая не видит эти устройства. Поэтому контейнерный Ollama всегда работает на CPU. Если нужен GPU Apple M5, запустите Ollama **нативно на macOS** и направьте inference на него по HTTP:
+
+```bash
+# 1. Один раз скачать модель в хостовый Ollama (он использует Metal GPU)
+ollama pull qwen3:4b-instruct
+
+# 2. Переключить уже запущенный inference на хостовый Ollama
+OLLAMA_BASE_URL=http://host.docker.internal:11434 \
+  docker-compose up -d --no-deps --force-recreate inference
+
+# 3. Проверить, что inference видит хостовый Ollama
+curl -s http://localhost:8000/health
+# {"status":"ok","checks":{"database_logs":"ok","database_analytics":"ok","ollama":"ok"}}
+```
+
+Чтобы переключение сохранялось между запусками, добавьте в локальный `.env` (он в `.gitignore`):
+
+```bash
+OLLAMA_BASE_URL=http://host.docker.internal:11434
+```
+
+Команда `extra_hosts` в `docker-compose.yml` добавляет для inference имя `host.docker.internal`, указывающее на хост. Контейнеры `ollama` и `ollama-pull` при этом остаются в `docker-compose.yml` как вариант по умолчанию; при переключении на хостовый Ollama они не используются (после `docker-compose up -d` их можно остановить: `docker-compose stop ollama ollama-pull`).
+
+Вернуть контейнерный Ollama:
+
+```bash
+# удалите/закомментируйте OLLAMA_BASE_URL в .env или укажите явно:
+OLLAMA_BASE_URL=http://ollama:11434 \
+  docker-compose up -d --no-deps --force-recreate inference
+```
+
+Проверить, какой адрес реально использует inference:
+
+```bash
+docker-compose exec inference env | grep OLLAMA_BASE_URL
+```
+
+На Linux с NVIDIA GPU контейнерный Ollama можно запускать с пробросом GPU через NVIDIA Container Toolkit; на macOS такого механизма для Apple GPU и Neural Engine нет.
+
+### 5.4. Переменные окружения
 
 Все настройки — в [`.env.example`](.env.example); секреты в репозитории не хранятся. Основные группы:
 
 - Greenplum: `GP_DATABASE`, `GP_ADMIN_USER/PASSWORD`, `GP_READONLY_USER/PASSWORD`, `GP_WRITER_USER/PASSWORD`, `GP_HOST_PORT`.
 - Загрузка: `DATA_SOURCE=kaggle|local`, `EXPECTED_SHA256`, `EXPECTED_ITEM_PROPERTIES_PART1_SHA256`, `EXPECTED_ITEM_PROPERTIES_PART2_SHA256`, `FORCE_RELOAD`.
-- Модель: `OLLAMA_MODEL=qwen3:4b-instruct`, `OLLAMA_TIMEOUT_S`.
+- Модель: `OLLAMA_BASE_URL=http://ollama:11434` (или `http://host.docker.internal:11434` для хостового Ollama), `OLLAMA_MODEL=qwen3:4b-instruct`, `OLLAMA_TIMEOUT_S`.
 - Inference: `INFERENCE_HOST_PORT`, `DEFAULT_PROFILE`, `SQL_STATEMENT_TIMEOUT_MS`, `SQL_ROW_LIMIT`, `SQL_RESULT_MAX_CHARS`, `SQL_QUERY_MAX_CHARS`.
 - UI: `UI_HOST_PORT`, `UI_REQUEST_TIMEOUT_S`.
 - MLflow/eval: `MLFLOW_HOST_PORT=5001`, `MLFLOW_EXPERIMENT=retailrocket-agent-eval`, `EVAL_PROFILES`, `EVAL_REQUEST_TIMEOUT_S`, `GIT_COMMIT`.
 
 Если Kaggle недоступен или kagglehub требует авторизацию, положите вручную `events.csv`, `item_properties_part1.csv` и `item_properties_part2.csv` в `data/raw/` и запустите с `DATA_SOURCE=local docker-compose up -d --build`.
 
-### 5.4. Полезные команды
+### 5.5. Полезные команды
 
 ```bash
 # логи сервисов
@@ -600,7 +644,7 @@ Accuracy по группам:
 
 Подробный список всех тестов с комментариями по каждому случаю — в [`test_description.md`](test_description.md).
 
-- Inference: `85 passed` — guardrail (DML/DDL, `COPY`, `CALL`, `SET`, multiple statements, `SELECT INTO`, locks, data-modifying CTE, dangerous functions, `VALUES`, set operations, parse errors; запросы к каждой таблице `events`, `item_prices`, `item_categories`, `item_properties` по отдельности и JOIN двух таблиц между ними, включая паттерн выручки), агентский цикл (tool call, несколько вызовов, исчерпание бюджета, ошибка SQL, отказ guardrail, ошибка LLM, свободный ответ списком, полный трейс, `generate_chart` с прикреплением Markdown, отказ guardrail для графика, ошибка графика), seaborn-рендер (bar/line/scatter, hue/подписи, валидация, хранилище PNG).
+- Inference: `93 passed` — guardrail (DML/DDL, `COPY`, `CALL`, `SET`, multiple statements, `SELECT INTO`, locks, data-modifying CTE, dangerous functions, `VALUES`, set operations, parse errors; запросы к каждой таблице `events`, `item_prices`, `item_categories`, `item_properties` по отдельности и JOIN двух таблиц между ними, включая паттерн выручки), агентский цикл (tool call, несколько вызовов, исчерпание бюджета, ошибка SQL, отказ guardrail, ошибка LLM, свободный ответ списком, полный трейс, `generate_chart` с прикреплением Markdown, отказ guardrail для графика, ошибка графика, невалидные аргументы, усечённый результат, SQL-ошибка графика, несколько графиков по порядку и дедупликация Markdown), seaborn-рендер (bar/line/scatter, hue/подписи, валидация, хранилище PNG, экранирование заголовка, HTTP-эндпоинт PNG и 404 для неизвестного id).
 - Eval: `21 passed` — нормализация ответов (включая decimal-выручку), расчёт accuracy/valid_query_rate, неопределённая метрика при отсутствии SQL, независимость accuracy от валидности SQL, перцентили, группы, сбалансированность набора из 44 вопросов.
 - Reference SQL: `Checked 40 reference queries, mismatches=0` на живом Greenplum (44 вопроса, из них 4 контрольных без SQL).
 - Smoke-проверки API: численный, пороговый, контрольный `unknown`, контрольный `no`, цена по одной таблице, выручка и категории, seaborn-график с PNG и Markdown (см. раздел 7 и `test_description.md`).

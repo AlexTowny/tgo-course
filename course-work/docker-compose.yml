@@ -130,7 +130,9 @@ services:
         condition: service_completed_successfully
     environment:
       <<: *gp-env
-      OLLAMA_BASE_URL: http://ollama:11434
+      # Default: bundled Ollama container. For a host-native Ollama (e.g. Metal GPU
+      # on macOS), set OLLAMA_BASE_URL=http://host.docker.internal:11434 in .env.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b-instruct}
       OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-300}
       DEFAULT_PROFILE: ${DEFAULT_PROFILE:-final}
@@ -140,6 +142,8 @@ services:
       SQL_QUERY_MAX_CHARS: ${SQL_QUERY_MAX_CHARS:-5000}
     ports:
       - "${INFERENCE_HOST_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     healthcheck:
       test:
         [
@@ -207,6 +211,43 @@ services:
       <<: *gp-env
     networks: [appnet]
 
+  chart-eval:
+    profiles: ["eval"]
+    build: ./eval
+    entrypoint: ["python", "run_chart_eval.py"]
+    depends_on:
+      inference:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+      greenplum:
+        condition: service_healthy
+    environment:
+      <<: *gp-env
+      INFERENCE_URL: http://inference:8000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_CHART_EXPERIMENT: ${MLFLOW_CHART_EXPERIMENT:-retailrocket-agent-chart-eval}
+      CHART_EVAL_PROFILES: ${CHART_EVAL_PROFILES:-baseline,prompt_v2,final}
+      EVAL_OUTPUT_DIR: /results
+      EVAL_REQUEST_TIMEOUT_S: ${EVAL_REQUEST_TIMEOUT_S:-300}
+      DATASET_SHA256: ${EXPECTED_SHA256:-3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7}
+      GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    volumes:
+      - ./eval/results:/results
+    networks: [appnet]
+
+
+  validate-chart-questions:
+    profiles: ["tools"]
+    build: ./eval
+    entrypoint: ["python", "validate_chart_questions.py"]
+    depends_on:
+      greenplum:
+        condition: service_healthy
+    environment:
+      <<: *gp-env
+    networks: [appnet]
+
   mlflow-export:
     profiles: ["tools"]
     build: ./eval
@@ -220,6 +261,21 @@ services:
       MLFLOW_EXPORT_DIR: /export
     volumes:
       - ./mlflow/export:/export
+    networks: [appnet]
+
+  mlflow-export-charts:
+    profiles: ["tools"]
+    build: ./eval
+    entrypoint: ["python", "export_mlflow.py"]
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_EXPERIMENT: ${MLFLOW_CHART_EXPERIMENT:-retailrocket-agent-chart-eval}
+      MLFLOW_EXPORT_DIR: /export
+    volumes:
+      - ./mlflow/export_charts:/export
     networks: [appnet]
 
 volumes:
