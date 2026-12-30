@@ -59,6 +59,7 @@ def main() -> int:
         run_dir = args.output_dir / "runs" / f"{run.info.run_name}_{run.info.run_id[:8]}"
         run_dir.mkdir(parents=True, exist_ok=True)
         artifact_dir = run_dir / "artifacts"
+        artifact_dir.mkdir(parents=True, exist_ok=True)
         try:
             local_path = client.download_artifacts(run.info.run_id, "", dst_path=str(artifact_dir))
             record["artifact_path"] = str(Path(local_path).relative_to(args.output_dir))

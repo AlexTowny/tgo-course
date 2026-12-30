@@ -96,7 +96,7 @@ services:
       - --backend-store-uri
       - sqlite:////mlflow/mlflow.db
       - --default-artifact-root
-      - /mlflow/artifacts
+      - mlflow-artifacts:/
       - --serve-artifacts
       - --artifacts-destination
       - /mlflow/artifacts
