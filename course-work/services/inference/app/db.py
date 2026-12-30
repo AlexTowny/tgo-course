@@ -76,13 +76,20 @@ def serialize_tool_result(
     included_rows = list(rows)
     extra_truncated = False
     while True:
+        is_truncated = truncated or extra_truncated
         payload = {
             "ok": True,
             "columns": columns,
             "rows": included_rows,
             "row_count": len(rows),
-            "truncated": truncated or extra_truncated,
+            "truncated": is_truncated,
         }
+        if is_truncated:
+            payload["warning"] = (
+                "Result is incomplete: only a preview of rows is shown. Do not answer "
+                "from this row count. Rewrite the query with aggregation (for example "
+                "a subquery with COUNT(*)) or a tighter filter."
+            )
         text = json.dumps(payload, ensure_ascii=False, default=str)
         if len(text) <= max_chars or len(included_rows) <= 1:
             return text

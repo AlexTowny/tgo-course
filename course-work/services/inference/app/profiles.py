@@ -28,8 +28,8 @@ PROFILES: dict[str, Profile] = {
         temperature=0.6,
         top_p=0.95,
         max_tool_rounds=4,
-        num_ctx=8192,
-        max_output_tokens=512,
+        num_ctx=4096,
+        max_output_tokens=256,
         think=False,
     ),
     "prompt_v2": Profile(
@@ -39,8 +39,8 @@ PROFILES: dict[str, Profile] = {
         temperature=0.6,
         top_p=0.95,
         max_tool_rounds=4,
-        num_ctx=8192,
-        max_output_tokens=512,
+        num_ctx=4096,
+        max_output_tokens=256,
         think=False,
     ),
     "final": Profile(
@@ -50,8 +50,8 @@ PROFILES: dict[str, Profile] = {
         temperature=0.0,
         top_p=0.9,
         max_tool_rounds=6,
-        num_ctx=8192,
-        max_output_tokens=512,
+        num_ctx=4096,
+        max_output_tokens=256,
         think=False,
     ),
 }

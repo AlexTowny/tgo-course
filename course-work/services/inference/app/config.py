@@ -45,7 +45,7 @@ class Settings:
             writer_user=os.getenv("GP_WRITER_USER", "agent_writer"),
             writer_password=os.getenv("GP_WRITER_PASSWORD", "agent_writer_password"),
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://ollama:11434"),
-            ollama_model=os.getenv("OLLAMA_MODEL", "qwen3:4b"),
+            ollama_model=os.getenv("OLLAMA_MODEL", "qwen3:4b-instruct"),
             ollama_timeout_s=_env_int("OLLAMA_TIMEOUT_S", 300),
             default_profile=os.getenv("DEFAULT_PROFILE", "final"),
             sql_statement_timeout_ms=_env_int("SQL_STATEMENT_TIMEOUT_MS", 10000),

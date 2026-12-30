@@ -46,9 +46,11 @@ class FakeLLM:
     def __init__(self, responses: list) -> None:
         self.responses = responses
         self.calls = 0
+        self.call_kwargs: list[dict] = []
 
     def chat(self, **kwargs):
         assert self.calls < len(self.responses)
+        self.call_kwargs.append(kwargs)
         self.calls += 1
         return self.responses[self.calls - 1]
 
@@ -121,7 +123,10 @@ def test_final_answer_is_forced_after_tool_budget(monkeypatch: pytest.MonkeyPatc
     )
     llm = FakeLLM(
         [
-            response(tool_calls=[tool_call("SELECT COUNT(*) AS n FROM analytics.events")]),
+            *[
+                response(tool_calls=[tool_call("SELECT COUNT(*) AS n FROM analytics.events")])
+                for _ in range(4)
+            ],
             response(content="1"),
         ]
     )
@@ -132,7 +137,82 @@ def test_final_answer_is_forced_after_tool_budget(monkeypatch: pytest.MonkeyPatc
         llm=llm,  # type: ignore[arg-type]
     )
     assert result.answer == "1"
-    assert result.llm_calls == 2
+    assert result.llm_calls == 5
+    assert len(result.sql_calls) == 4
+    assert all(call["status"] == "valid" for call in result.sql_calls)
+    # The first four calls expose run_sql; the forced final call removes tools.
+    assert all(call["tools"] for call in llm.call_kwargs[:4])
+    assert llm.call_kwargs[-1]["tools"] is None
+    assert llm.call_kwargs[-1]["messages"][-1]["role"] == "user"
+
+
+def test_sql_error_is_logged_invalid_and_returned_to_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psycopg
+
+    def failing_select(sql: str, settings: Settings):
+        raise psycopg.OperationalError("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(agent_module, "run_readonly_select", failing_select)
+    captured_messages: list[list[dict]] = []
+
+    class CapturingLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, **kwargs):
+            captured_messages.append(kwargs["messages"])
+            self.calls += 1
+            if self.calls == 1:
+                return response(
+                    tool_calls=[tool_call("SELECT missing_column FROM analytics.events")]
+                )
+            return response(content="unknown")
+
+    llm = CapturingLLM()
+    result = run_agent(
+        question="How many events are there?",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.answer == "unknown"
+    assert result.sql_calls[0]["status"] == "error"
+    assert "statement timeout" in result.sql_calls[0]["error"]
+    tool_message = captured_messages[1][-1]
+    assert tool_message["role"] == "tool"
+    assert '"ok": false' in tool_message["content"]
+    assert '"error_type": "sql_error"' in tool_message["content"]
+
+
+def test_multiple_tool_calls_are_all_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["n"], [{"n": 1}], False),
+    )
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    tool_call("SELECT COUNT(*) AS n FROM analytics.events"),
+                    tool_call("SELECT 1 AS n"),
+                ]
+            ),
+            response(content="1"),
+        ]
+    )
+    result = run_agent(
+        question="How many events are there?",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert len(result.sql_calls) == 2
+    assert all(call["status"] == "valid" for call in result.sql_calls)
+    tool_steps = [step for step in result.steps if step["kind"] == "tool"]
+    assert len(tool_steps) == 2
 
 
 def test_llm_failure_returns_error_result() -> None:
