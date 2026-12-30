@@ -1,0 +1,4 @@
+httpx==0.29.0
+mlflow-skinny==2.22.1
+psycopg[binary]==3.3.11
+pytest==9.0.2
