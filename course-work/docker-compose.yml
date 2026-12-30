@@ -1,0 +1,225 @@
+name: retailrocket-agent
+
+x-gp-env: &gp-env
+  GP_HOST: greenplum
+  GP_PORT: "5432"
+  GP_DATABASE: ${GP_DATABASE:-events}
+  GP_ADMIN_USER: ${GP_ADMIN_USER:-gpadmin}
+  GP_ADMIN_PASSWORD: ${GP_ADMIN_PASSWORD:-123456}
+  GP_READONLY_USER: ${GP_READONLY_USER:-agent_ro}
+  GP_READONLY_PASSWORD: ${GP_READONLY_PASSWORD:-agent_ro_password}
+  GP_WRITER_USER: ${GP_WRITER_USER:-agent_writer}
+  GP_WRITER_PASSWORD: ${GP_WRITER_PASSWORD:-agent_writer_password}
+
+services:
+  greenplum:
+    image: andruche/greenplum:7-2seg
+    hostname: greenplum
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "${GP_HOST_PORT:-5432}:5432"
+    volumes:
+      - greenplum_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/usr/local/gpdb/bin/pg_isready -h 127.0.0.1 -p 5432 -U gpadmin -d postgres >/dev/null 2>&1",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks: [appnet]
+
+  loader:
+    build: ./services/loader
+    restart: "no"
+    depends_on:
+      greenplum:
+        condition: service_healthy
+    environment:
+      <<: *gp-env
+      DATA_SOURCE: ${DATA_SOURCE:-kaggle}
+      EVENTS_CSV: /data/raw/events.csv
+      KAGGLE_DATASET: retailrocket/ecommerce-dataset/versions/1
+      KAGGLE_FILE: events.csv
+      EXPECTED_SHA256: ${EXPECTED_SHA256:-3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7}
+      FORCE_RELOAD: ${FORCE_RELOAD:-0}
+    volumes:
+      - ./data/raw:/data/raw
+    networks: [appnet]
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_HOST_PORT:-11434}:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+    networks: [appnet]
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["/bin/ollama", "pull"]
+    command: ["${OLLAMA_MODEL:-qwen3:4b}"]
+    networks: [appnet]
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.22.1
+    restart: unless-stopped
+    ports:
+      - "${MLFLOW_HOST_PORT:-5000}:5000"
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --default-artifact-root
+      - /mlflow/artifacts
+      - --serve-artifacts
+      - --artifacts-destination
+      - /mlflow/artifacts
+    volumes:
+      - mlflow_data:/mlflow
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)\"",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    networks: [appnet]
+
+  inference:
+    build: ./services/inference
+    restart: unless-stopped
+    depends_on:
+      greenplum:
+        condition: service_healthy
+      loader:
+        condition: service_completed_successfully
+      ollama-pull:
+        condition: service_completed_successfully
+    environment:
+      <<: *gp-env
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b}
+      OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-300}
+      DEFAULT_PROFILE: ${DEFAULT_PROFILE:-final}
+      SQL_STATEMENT_TIMEOUT_MS: ${SQL_STATEMENT_TIMEOUT_MS:-10000}
+      SQL_ROW_LIMIT: ${SQL_ROW_LIMIT:-50}
+      SQL_RESULT_MAX_CHARS: ${SQL_RESULT_MAX_CHARS:-6000}
+      SQL_QUERY_MAX_CHARS: ${SQL_QUERY_MAX_CHARS:-5000}
+    ports:
+      - "${INFERENCE_HOST_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)\"",
+        ]
+      interval: 10s
+      timeout: 8s
+      retries: 30
+      start_period: 10s
+    networks: [appnet]
+
+  ui:
+    build: ./services/ui
+    restart: unless-stopped
+    depends_on:
+      inference:
+        condition: service_healthy
+    environment:
+      INFERENCE_URL: http://inference:8000
+      UI_REQUEST_TIMEOUT_S: ${UI_REQUEST_TIMEOUT_S:-300}
+    ports:
+      - "${UI_HOST_PORT:-8501}:8501"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks: [appnet]
+
+  eval:
+    profiles: ["eval"]
+    build: ./eval
+    depends_on:
+      inference:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    environment:
+      INFERENCE_URL: http://inference:8000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_EXPERIMENT: ${MLFLOW_EXPERIMENT:-retailrocket-agent-eval}
+      EVAL_PROFILES: ${EVAL_PROFILES:-baseline,prompt_v2,final}
+      EVAL_OUTPUT_DIR: /results
+      EVAL_REQUEST_TIMEOUT_S: ${EVAL_REQUEST_TIMEOUT_S:-300}
+      DATASET_SHA256: ${EXPECTED_SHA256:-3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7}
+      GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    volumes:
+      - ./eval/results:/results
+    networks: [appnet]
+
+  validate-questions:
+    profiles: ["tools"]
+    build: ./eval
+    entrypoint: ["python", "validate_questions.py"]
+    depends_on:
+      greenplum:
+        condition: service_healthy
+    environment:
+      <<: *gp-env
+    networks: [appnet]
+
+  mlflow-export:
+    profiles: ["tools"]
+    build: ./eval
+    entrypoint: ["python", "export_mlflow.py"]
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_EXPERIMENT: ${MLFLOW_EXPERIMENT:-retailrocket-agent-eval}
+      MLFLOW_EXPORT_DIR: /export
+    volumes:
+      - ./mlflow/export:/export
+    networks: [appnet]
+
+volumes:
+  greenplum_data:
+  ollama_models:
+  mlflow_data:
+
+networks:
+  appnet:
+    driver: bridge

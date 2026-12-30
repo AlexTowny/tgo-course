@@ -1,0 +1,29 @@
+# Local secrets
+.env
+
+# Raw dataset (downloaded by the loader or placed manually)
+data/raw/*
+!data/raw/.gitkeep
+
+# Generated evaluation outputs (only curated summary exports are committed)
+eval/results/*
+!eval/results/.gitkeep
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Local MLflow state (server uses a Docker volume; sqlite fallback ignored)
+mlruns/
+mlflow/mlflow.db
+mlflow/artifacts/
+
+# OS / editor files
+.DS_Store
+.idea/
+.vscode/
