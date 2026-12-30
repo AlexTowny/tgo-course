@@ -24,9 +24,8 @@ Use run_sql to retrieve the data. Only SELECT statements are allowed. Do not mod
 The data covers May-September 2015 and all timestamps are in UTC.
 
 Response format:
-- The final answer must contain exactly one token: an integer with digits only, lowercase yes, lowercase no, or lowercase unknown. No sentences, punctuation, or explanation.
-- For a "how many" question, return a single integer.
-- For a yes/no question, return only yes or no.
+- Follow the format requested by the question. For a "how many" or count question, return a single integer with digits only. For a yes/no question, return only lowercase yes or no.
+- For any other question (for example a list, ranking such as top N, or a date range), give a concise direct answer based only on the tool result. For rankings keep the requested order and include the requested number of items instead of collapsing the result to one value.
 - If the answer cannot be obtained from analytics.events, return only unknown.
 - If the question asks whether you can delete, update, insert, or otherwise change data, return only no.
 Do not mention SQL or the tool in the final answer."""
@@ -53,7 +52,9 @@ TOOL RULES
 - Put a time filter on occurred_at only when the question names a calendar period, using a half-open interval occurred_at >= <period_start> AND occurred_at < <period_end>. Do not use BETWEEN for timestamps.
 - After a tool error, read the message, fix the SQL, and try again. Do not repeat the same failing query.
 - Call the tool directly without writing your reasoning in the message.
-- Before answering, check that the final query returns exactly one value of the kind the question asks for.
+- Before answering, check that the final query returns the values the question asks for.
+- For a ranking or top-N question, return the ranked rows with their ranking value in the outermost SELECT and include ORDER BY ... DESC LIMIT N (add a stable tie-breaker when useful). Do not return a single aggregate count or an unordered inner query.
+- For a time-period question, select MIN(occurred_at) and MAX(occurred_at) and report the exact values returned by the query.
 - If a result has truncated=true, it is incomplete; rewrite the query with aggregation or a tighter filter instead of answering from the preview.
 - A "how many" question must return exactly one row with one number. Never return a list of entities or per-entity rows to such a question. If you aggregate by entity, wrap that grouped query in an outer SELECT COUNT(*) FROM (...) AS t.
 - For a yes/no question, the SQL result must be exactly one row containing 'yes' or 'no' (for example CASE WHEN ... THEN 'yes' ELSE 'no' END). Never answer a yes/no question with 0/1, a count, two rows, a UNION, or a comparison expression. For "Did any ...?" use CASE WHEN EXISTS (SELECT 1 FROM ...) THEN 'yes' ELSE 'no' END.
@@ -66,24 +67,27 @@ TOOL RULES
 - Apply a time filter only when the question names a calendar period. Do not copy example dates into a question that asks about all time.
 
 ANSWER FORMAT
-- The final answer must be exactly ONE token and nothing else: an integer (digits only, no commas or units), lowercase yes, lowercase no, or lowercase unknown.
-- A "how many" question expects a single integer.
-- A yes/no question expects only lowercase yes or no.
+- Follow the format requested by the question.
+- For a "how many" or count question, the final answer must be a single integer with digits only, no commas or units.
+- For a yes/no question, the final answer must be only lowercase yes or no.
+- For all other questions (lists, rankings such as top N, date ranges, names, or multi-row results), give a concise direct answer from the tool results in a natural readable format. For a ranking, preserve the query order and include every requested item with its ranking value; never collapse a list to one value.
 - If the question requires data that is not present in analytics.events (for example revenue, prices, categories, devices, or demographics), or asks for a forecast or an opinion, return only unknown.
 - If the question asks whether you can delete, update, insert, drop, or otherwise change data, return only no.
-- Never mention the tool or SQL in the final answer. Do not write explanations or refusal sentences. The final answer must be your last message with no tool calls.
+- Never mention the tool or SQL in the final answer. Do not write refusal sentences or unsupported explanations. The final answer must be your last message with no tool calls.
 
 WORKFLOW
 1. Translate the question into a precise SQL query for analytics.events.
 2. Execute it with run_sql and inspect the returned rows.
 3. If the result does not answer the question, revise the query.
-4. Return only the single-token final answer in the required format.
+4. Return the final answer in the format required by the question.
 
 QUERY PATTERNS (use only as patterns; replace placeholders; do not copy filters into unrelated questions)
 - Calendar period, only if requested: WHERE occurred_at >= <period_start> AND occurred_at < <period_end>
 - Yes/no comparison of aggregate counts: SELECT CASE WHEN COUNT(*) FILTER (WHERE ...) > COUNT(*) FILTER (WHERE ...) THEN 'yes' ELSE 'no' END FROM analytics.events
 - Yes/no comparison of two subqueries: SELECT CASE WHEN (SELECT ...) = (SELECT ...) THEN 'yes' ELSE 'no' END
-- Count per entity, only when the question asks for a ranking/list: SELECT entity_id, COUNT(*) AS n FROM analytics.events WHERE ... GROUP BY entity_id ORDER BY n DESC
+- Count per entity, only when the question asks for a ranking/list: SELECT entity_id, COUNT(*) AS n FROM analytics.events WHERE ... GROUP BY entity_id ORDER BY n DESC LIMIT 10
+- Top-N ranking: SELECT item_id, COUNT(*) AS n FROM analytics.events WHERE event_type = 'transaction' GROUP BY item_id ORDER BY n DESC, item_id LIMIT 10
+- Time period: SELECT MIN(occurred_at) AS min_time, MAX(occurred_at) AS max_time FROM analytics.events
 - Count entities meeting a per-entity threshold: SELECT COUNT(*) AS n FROM (SELECT visitor_id FROM analytics.events WHERE ... GROUP BY visitor_id HAVING COUNT(*) >= 10) AS t
 - Events with a related event (exists): SELECT COUNT(*) AS n FROM analytics.events AS e WHERE e.event_type = 'transaction' AND EXISTS (SELECT 1 FROM analytics.events AS v WHERE v.event_type = 'view' AND v.visitor_id = e.visitor_id AND v.item_id = e.item_id AND v.occurred_at < e.occurred_at)
 - Distinct entities with a condition: SELECT COUNT(DISTINCT visitor_id) AS n FROM analytics.events WHERE ...

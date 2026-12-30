@@ -144,27 +144,56 @@ def render_response(payload: dict[str, Any]) -> None:
 
     if not sql_calls:
         st.info("The model answered without calling the run_sql tool.")
-        return
-
-    st.markdown("#### Tool trace")
-    for index, call in enumerate(sql_calls, start=1):
-        status = call.get("status", "unknown")
-        duration = call.get("duration_ms", 0)
-        if status == "valid":
-            rows = call.get("row_count")
-            truncated = " (truncated)" if call.get("truncated") else ""
-            title = f"SQL call {index} — valid · {rows} row(s){truncated} · {duration} ms"
-        elif status == "rejected":
-            title = f"SQL call {index} — rejected by guardrail · {duration} ms"
-        else:
-            title = f"SQL call {index} — database error · {duration} ms"
-        with st.expander(title, expanded=True):
-            query = call.get("query") or "(missing query argument)"
-            st.code(query, language="sql")
-            if call.get("error"):
-                st.error(call["error"])
+    else:
+        st.markdown("#### Tool trace")
+        for index, call in enumerate(sql_calls, start=1):
+            status = call.get("status", "unknown")
+            duration = call.get("duration_ms", 0)
             if status == "valid":
-                render_sql_preview(call)
+                rows = call.get("row_count")
+                truncated = " (truncated)" if call.get("truncated") else ""
+                title = f"SQL call {index} — valid · {rows} row(s){truncated} · {duration} ms"
+            elif status == "rejected":
+                title = f"SQL call {index} — rejected by guardrail · {duration} ms"
+            else:
+                title = f"SQL call {index} — database error · {duration} ms"
+            with st.expander(title, expanded=True):
+                query = call.get("query") or "(missing query argument)"
+                st.code(query, language="sql")
+                if call.get("error"):
+                    st.error(call["error"])
+                if status == "valid":
+                    render_sql_preview(call)
+
+    trace = payload.get("trace") or {}
+    trace_messages = trace.get("messages") or []
+    trace_steps = trace.get("steps") or []
+    if trace_messages or trace_steps:
+        with st.expander("Full LLM trace (messages and steps)", expanded=False):
+            st.caption(
+                "Complete conversation sent to the model: system prompt, user question, "
+                "assistant tool calls, tool results, and final answer, followed by step timings."
+            )
+            for index, message in enumerate(trace_messages, start=1):
+                role = message.get("role") or "unknown"
+                tool_name = message.get("tool_name")
+                label = f"{index}. {role}"
+                if tool_name:
+                    label += f" · {tool_name}"
+                st.markdown(f"**{label}**")
+                content = message.get("content")
+                if content:
+                    st.code(str(content), language="text")
+                tool_calls = message.get("tool_calls") or []
+                if tool_calls:
+                    st.caption("Tool calls")
+                    st.json(tool_calls)
+                st.divider()
+            if trace_steps:
+                st.markdown("**Agent steps and timings**")
+                st.dataframe(
+                    pd.DataFrame(trace_steps), use_container_width=True, hide_index=True
+                )
 
 
 def render_ask_tab(profiles: dict[str, dict[str, Any]], selected_profile: str) -> None:

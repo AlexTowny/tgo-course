@@ -26,6 +26,7 @@ from .profiles import (
 )
 from .repository import persist_request
 from .schemas import (
+    AgentTrace,
     AskRequest,
     AskResponse,
     MetricsResponse,
@@ -155,6 +156,7 @@ def ask(request: AskRequest) -> AskResponse:
         ),
         llm_calls=result.llm_calls,
         sql_calls=[SqlCallInfo(**call) for call in result.sql_calls],
+        trace=AgentTrace(messages=result.trace_messages, steps=result.steps),
         error=result.error,
         created_at=created_at.isoformat(),
     )

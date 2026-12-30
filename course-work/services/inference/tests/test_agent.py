@@ -84,6 +84,53 @@ def test_agent_executes_tool_and_returns_answer(monkeypatch: pytest.MonkeyPatch)
     assert [step["kind"] for step in result.steps] == ["llm", "tool", "llm"]
 
 
+def test_agent_returns_freeform_answer_when_question_requires_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [{"item_id": 100 + i, "n": 50 - i} for i in range(10)]
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["item_id", "n"], rows, False),
+    )
+    freeform = "Top 10 items by purchases:\n" + "\n".join(
+        f"{row['item_id']} ({row['n']})" for row in rows
+    )
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    tool_call(
+                        "SELECT item_id, COUNT(*) AS n FROM analytics.events "
+                        "WHERE event_type = 'transaction' GROUP BY item_id "
+                        "ORDER BY n DESC LIMIT 10"
+                    )
+                ]
+            ),
+            response(content=freeform),
+        ]
+    )
+    result = run_agent(
+        question="Find the top 10 items by purchases",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert result.answer == freeform
+    assert result.sql_calls[0]["row_count"] == 10
+    assert result.sql_calls[0]["status"] == "valid"
+    assert [message["role"] for message in result.trace_messages] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert result.trace_messages[2]["tool_calls"][0]["name"] == "run_sql"
+    assert "item_id" in result.trace_messages[3]["content"]
+
+
 def test_guardrail_rejection_is_returned_to_model_and_not_executed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

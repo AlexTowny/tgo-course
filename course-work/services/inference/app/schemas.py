@@ -38,6 +38,29 @@ class SqlCallInfo(BaseModel):
     preview: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class TraceToolCall(BaseModel):
+    """One tool call emitted by the model."""
+
+    name: str
+    arguments: Any = None
+
+
+class TraceMessage(BaseModel):
+    """One message in the complete LLM conversation trace."""
+
+    role: str
+    content: str | None = None
+    tool_name: str | None = None
+    tool_calls: list[TraceToolCall] = Field(default_factory=list)
+
+
+class AgentTrace(BaseModel):
+    """Complete conversation messages and execution steps for one request."""
+
+    messages: list[TraceMessage] = Field(default_factory=list)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class AskResponse(BaseModel):
     """Structured agent response with tool trace and usage information."""
 
@@ -51,6 +74,7 @@ class AskResponse(BaseModel):
     tokens: TokenUsage
     llm_calls: int
     sql_calls: list[SqlCallInfo]
+    trace: AgentTrace | None = None
     error: str | None = None
     created_at: str
 

@@ -54,6 +54,7 @@ class AgentResult:
     error: str | None
     sql_calls: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
+    trace_messages: list[dict[str, Any]] = field(default_factory=list)
     llm_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -109,6 +110,31 @@ def _parse_arguments(raw_arguments: Any) -> dict[str, Any] | None:
             return None
         return parsed if isinstance(parsed, dict) else None
     return None
+
+
+def _serialize_tool_call(tool_call: Any) -> dict[str, Any]:
+    function = _field(tool_call, "function")
+    raw_arguments = _field(function, "arguments")
+    parsed = _parse_arguments(raw_arguments)
+    if parsed is not None:
+        arguments: Any = parsed
+    elif isinstance(raw_arguments, (str, type(None))):
+        arguments = raw_arguments
+    else:
+        arguments = str(raw_arguments)
+    return {
+        "name": _field(function, "name") or "",
+        "arguments": arguments,
+    }
+
+
+def _serialize_assistant_message(message: Any) -> dict[str, Any]:
+    tool_calls = _field(message, "tool_calls") or []
+    return {
+        "role": _field(message, "role") or "assistant",
+        "content": _field(message, "content"),
+        "tool_calls": [_serialize_tool_call(tool_call) for tool_call in tool_calls],
+    }
 
 
 def _execute_run_sql(
@@ -269,9 +295,14 @@ def run_agent(
     executes the query under the read-only database role, and logs every attempt.
     """
     recorder = _StepRecorder()
+    system_prompt = get_system_prompt(profile.prompt_version)
     messages: list[Any] = [
-        {"role": "system", "content": get_system_prompt(profile.prompt_version)},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": question},
+    ]
+    trace_messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt, "tool_calls": []},
+        {"role": "user", "content": question, "tool_calls": []},
     ]
     options: dict[str, Any] = {
         "temperature": profile.temperature,
@@ -322,6 +353,7 @@ def run_agent(
         for _ in range(profile.max_tool_rounds):
             response = call_model(allow_tools=True)
             message = response.message
+            trace_messages.append(_serialize_assistant_message(message))
             content = (_field(message, "content") or "").strip()
             tool_calls = _field(message, "tool_calls") or []
 
@@ -333,6 +365,7 @@ def run_agent(
                         error=None,
                         sql_calls=sql_calls,
                         steps=recorder.steps,
+                        trace_messages=trace_messages,
                         llm_calls=llm_calls,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=completion_tokens,
@@ -359,17 +392,20 @@ def run_agent(
                     )
                 else:
                     result_text, _ = _execute_run_sql(arguments, recorder, settings)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "content": result_text,
-                        "tool_name": tool_name,
-                    }
-                )
+                tool_message = {
+                    "role": "tool",
+                    "content": result_text,
+                    "tool_name": tool_name,
+                }
+                messages.append(tool_message)
+                trace_messages.append({**tool_message, "tool_calls": []})
 
         # Tool budget exhausted: force one final answer without tools.
-        messages.append({"role": "user", "content": _FINAL_INSTRUCTION})
+        final_instruction = {"role": "user", "content": _FINAL_INSTRUCTION}
+        messages.append(final_instruction)
+        trace_messages.append({**final_instruction, "tool_calls": []})
         response = call_model(allow_tools=False)
+        trace_messages.append(_serialize_assistant_message(response.message))
         content = (_field(response.message, "content") or "").strip()
         if not content:
             raise LLMClientError("Model returned an empty final answer")
@@ -379,6 +415,7 @@ def run_agent(
             error=None,
             sql_calls=sql_calls,
             steps=recorder.steps,
+            trace_messages=trace_messages,
             llm_calls=llm_calls,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -391,6 +428,7 @@ def run_agent(
             error=error,
             sql_calls=sql_calls,
             steps=recorder.steps,
+            trace_messages=trace_messages,
             llm_calls=llm_calls,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
