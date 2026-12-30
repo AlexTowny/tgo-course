@@ -1,10 +1,11 @@
-"""One-shot loader: download events.csv, prepare Greenplum, and load the data."""
+"""One-shot loader: download dataset files, prepare Greenplum, and load the data."""
 
 from __future__ import annotations
 
 import hashlib
 import logging
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -29,6 +30,35 @@ EXPECTED_SHA256 = os.getenv(
     "3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7",
 )
 EXPECTED_HEADER = "timestamp,visitorid,event,itemid,transactionid"
+EXPECTED_ITEM_PROPERTIES_HEADER = "timestamp,itemid,property,value"
+ITEM_PROPERTIES_SPECS = (
+    (
+        "item_properties_part1.csv",
+        Path(
+            os.getenv(
+                "ITEM_PROPERTIES_PART1_CSV",
+                "/data/raw/item_properties_part1.csv",
+            )
+        ),
+        os.getenv(
+            "EXPECTED_ITEM_PROPERTIES_PART1_SHA256",
+            "30aad5aeca58b2dc27dcc73e1708565f5818e45adb3eb57401f91e87355b0b81",
+        ),
+    ),
+    (
+        "item_properties_part2.csv",
+        Path(
+            os.getenv(
+                "ITEM_PROPERTIES_PART2_CSV",
+                "/data/raw/item_properties_part2.csv",
+            )
+        ),
+        os.getenv(
+            "EXPECTED_ITEM_PROPERTIES_PART2_SHA256",
+            "d5e7d1a91dc40f522aeb596b267e6c87d8aed689a7192d12369cfb165eb987e5",
+        ),
+    ),
+)
 FORCE_RELOAD = os.getenv("FORCE_RELOAD", "0").strip().lower() in {"1", "true", "yes"}
 
 GP_HOST = os.getenv("GP_HOST", "greenplum")
@@ -54,7 +84,7 @@ CREATE TABLE IF NOT EXISTS analytics.events (
 ) DISTRIBUTED BY (visitor_id);
 
 COMMENT ON TABLE analytics.events IS
-  'RetailRocket behavioural events (events.csv only), May-September 2015, UTC';
+  'RetailRocket behavioural events (events.csv), May-September 2015, UTC';
 COMMENT ON COLUMN analytics.events.occurred_at IS
   'Event time in UTC, converted from Unix epoch milliseconds';
 COMMENT ON COLUMN analytics.events.visitor_id IS 'Anonymous visitor identifier';
@@ -63,6 +93,40 @@ COMMENT ON COLUMN analytics.events.event_type IS
 COMMENT ON COLUMN analytics.events.item_id IS 'Item identifier';
 COMMENT ON COLUMN analytics.events.transaction_id IS
   'Transaction identifier, set only for transaction events; shared by items in the same transaction';
+
+CREATE TABLE IF NOT EXISTS analytics.item_properties (
+    observed_at timestamptz NOT NULL,
+    item_id     bigint      NOT NULL,
+    property    text        NOT NULL,
+    value       text        NOT NULL
+) DISTRIBUTED BY (item_id);
+
+COMMENT ON TABLE analytics.item_properties IS
+  'Raw RetailRocket item_properties_part1/part2 snapshots (20,275,902 rows)';
+
+CREATE TABLE IF NOT EXISTS analytics.item_prices (
+    observed_at timestamptz  NOT NULL,
+    item_id     bigint       NOT NULL,
+    price       numeric(18,2) NOT NULL
+) DISTRIBUTED BY (item_id);
+
+COMMENT ON TABLE analytics.item_prices IS
+  'Parsed price snapshots from item_properties property 790 (n-prefixed decimal values)';
+
+CREATE TABLE IF NOT EXISTS analytics.item_categories (
+    observed_at timestamptz NOT NULL,
+    item_id     bigint      NOT NULL,
+    category_id bigint      NOT NULL
+) DISTRIBUTED BY (item_id);
+
+COMMENT ON TABLE analytics.item_categories IS
+  'Parsed category snapshots from item_properties property categoryid';
+
+CREATE INDEX IF NOT EXISTS idx_item_prices_item_time
+  ON analytics.item_prices (item_id, observed_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_item_categories_item_time
+  ON analytics.item_categories (item_id, observed_at DESC);
 """
 
 SERVICE_DDL = """
@@ -204,12 +268,14 @@ def bootstrap_database() -> None:
                 sql.SQL("GRANT USAGE ON SCHEMA analytics TO {}").format(
                     sql.Identifier(GP_READONLY_USER)
                 ),
-                sql.SQL("REVOKE ALL ON analytics.events FROM PUBLIC, {}").format(
-                    sql.Identifier(GP_WRITER_USER)
-                ),
-                sql.SQL("GRANT SELECT ON analytics.events TO {}").format(
-                    sql.Identifier(GP_READONLY_USER)
-                ),
+                sql.SQL(
+                    "REVOKE ALL ON analytics.events, analytics.item_properties, "
+                    "analytics.item_prices, analytics.item_categories FROM PUBLIC, {}"
+                ).format(sql.Identifier(GP_WRITER_USER)),
+                sql.SQL(
+                    "GRANT SELECT ON analytics.events, analytics.item_properties, "
+                    "analytics.item_prices, analytics.item_categories TO {}"
+                ).format(sql.Identifier(GP_READONLY_USER)),
                 sql.SQL("REVOKE ALL ON SCHEMA service FROM PUBLIC, {}").format(
                     sql.Identifier(GP_READONLY_USER)
                 ),
@@ -274,6 +340,51 @@ def ensure_events_csv() -> None:
             f"events.csv checksum mismatch: expected {EXPECTED_SHA256}, got {actual_sha}"
         )
     logger.info("events.csv verified, sha256=%s", actual_sha)
+
+
+def ensure_item_properties_csvs() -> None:
+    """Download the two item_properties CSV parts or require local files."""
+    for filename, path, expected_sha in ITEM_PROPERTIES_SPECS:
+        if not path.exists() or path.stat().st_size == 0:
+            if DATA_SOURCE == "local":
+                raise FileNotFoundError(
+                    f"DATA_SOURCE=local but {path} does not exist"
+                )
+            if DATA_SOURCE != "kaggle":
+                raise ValueError(f"Unsupported DATA_SOURCE={DATA_SOURCE!r}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            logger.info("Downloading only %s from %s", filename, DATASET_HANDLE)
+            try:
+                kagglehub.dataset_download(
+                    DATASET_HANDLE, path=filename, output_dir=str(path.parent)
+                )
+            except Exception:  # noqa: BLE001 - some kagglehub versions only support full downloads
+                logger.exception(
+                    "Targeted download of %s failed; downloading the dataset archive",
+                    filename,
+                )
+                kagglehub.dataset_download(DATASET_HANDLE, output_dir=str(path.parent))
+                if not path.exists():
+                    matches = list(path.parent.rglob(filename))
+                    if matches:
+                        shutil.move(str(matches[0]), str(path))
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"kagglehub finished but {path} was not found"
+                )
+        else:
+            logger.info("Using existing dataset file %s", path)
+
+        with path.open("r", encoding="utf-8") as handle:
+            header = handle.readline().strip()
+        if header != EXPECTED_ITEM_PROPERTIES_HEADER:
+            raise ValueError(f"Unexpected CSV header in {path.name}: {header!r}")
+        actual_sha = sha256_file(path)
+        if expected_sha and actual_sha != expected_sha:
+            raise ValueError(
+                f"{path.name} checksum mismatch: expected {expected_sha}, got {actual_sha}"
+            )
+        logger.info("%s verified, sha256=%s", path.name, actual_sha)
 
 
 def get_meta(conn: psycopg.Connection, key: str) -> str | None:
@@ -399,14 +510,180 @@ def load_events(sha256: str) -> None:
         )
 
 
+def load_item_properties() -> None:
+    """Load raw item_properties CSVs and parsed price/category tables."""
+    paths = [spec[1] for spec in ITEM_PROPERTIES_SPECS]
+    hashes = [sha256_file(path) for path in paths]
+    combined_sha = ":".join(hashes)
+
+    with psycopg.connect(admin_dsn(GP_DATABASE), autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM analytics.item_properties")
+            current_raw = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM analytics.item_prices")
+            current_prices = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM analytics.item_categories")
+            current_categories = cur.fetchone()[0]
+        previous_sha = get_meta(conn, "item_properties_sha256")
+        if (
+            not FORCE_RELOAD
+            and previous_sha == combined_sha
+            and current_raw > 0
+            and current_prices > 0
+            and current_categories > 0
+        ):
+            logger.info(
+                "item_properties already loaded (%d raw, %d prices, %d categories), skipping",
+                current_raw,
+                current_prices,
+                current_categories,
+            )
+            return
+
+        logger.info(
+            "Loading item_properties_part1/part2 into Greenplum; this can take a few minutes"
+        )
+        with conn.cursor() as cur:
+            cur.execute("SET TIME ZONE 'UTC'")
+            cur.execute("DROP TABLE IF EXISTS analytics.item_properties_stage")
+            cur.execute(
+                """
+                CREATE TABLE analytics.item_properties_stage (
+                    ts_ms    bigint NOT NULL,
+                    item_id  bigint NOT NULL,
+                    property text   NOT NULL,
+                    value    text   NOT NULL
+                ) DISTRIBUTED BY (item_id)
+                """
+            )
+            copy_sql = (
+                "COPY analytics.item_properties_stage "
+                "(ts_ms, item_id, property, value) FROM STDIN WITH (FORMAT csv)"
+            )
+            with cur.copy(copy_sql) as copy:
+                for path in paths:
+                    with path.open("rb") as handle:
+                        handle.readline()  # skip header
+                        while chunk := handle.read(4 * 1024 * 1024):
+                            copy.write(chunk)
+
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*),
+                    COUNT(*) FILTER (WHERE property = '790'),
+                    COUNT(*) FILTER (WHERE property = 'categoryid'),
+                    COUNT(*) FILTER (
+                        WHERE property = '790'
+                          AND value !~ '^n[0-9]+(\\.[0-9]+)?$'
+                    ),
+                    COUNT(*) FILTER (
+                        WHERE property = 'categoryid'
+                          AND value !~ '^[0-9]+$'
+                    )
+                FROM analytics.item_properties_stage
+                """
+            )
+            total_rows, price_rows, category_rows, bad_prices, bad_categories = (
+                cur.fetchone()
+            )
+            if not total_rows or not price_rows or not category_rows:
+                raise ValueError("item_properties stage is empty or missing 790/categoryid")
+            if bad_prices or bad_categories:
+                raise ValueError(
+                    "Unexpected item_properties value encoding: "
+                    f"bad_prices={bad_prices}, bad_categories={bad_categories}"
+                )
+
+            cur.execute("TRUNCATE analytics.item_properties")
+            cur.execute(
+                """
+                INSERT INTO analytics.item_properties
+                    (observed_at, item_id, property, value)
+                SELECT
+                    to_timestamp(ts_ms::double precision / 1000.0),
+                    item_id,
+                    property,
+                    value
+                FROM analytics.item_properties_stage
+                """
+            )
+            cur.execute("TRUNCATE analytics.item_prices")
+            cur.execute(
+                """
+                INSERT INTO analytics.item_prices (observed_at, item_id, price)
+                SELECT
+                    to_timestamp(ts_ms::double precision / 1000.0),
+                    item_id,
+                    substring(value from 2)::numeric(18,2)
+                FROM analytics.item_properties_stage
+                WHERE property = '790'
+                """
+            )
+            cur.execute("TRUNCATE analytics.item_categories")
+            cur.execute(
+                """
+                INSERT INTO analytics.item_categories
+                    (observed_at, item_id, category_id)
+                SELECT
+                    to_timestamp(ts_ms::double precision / 1000.0),
+                    item_id,
+                    value::bigint
+                FROM analytics.item_properties_stage
+                WHERE property = 'categoryid'
+                """
+            )
+            cur.execute("DROP TABLE analytics.item_properties_stage")
+            cur.execute("ANALYZE analytics.item_properties")
+            cur.execute("ANALYZE analytics.item_prices")
+            cur.execute("ANALYZE analytics.item_categories")
+            cur.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM analytics.item_properties),
+                    (SELECT COUNT(*) FROM analytics.item_prices),
+                    (SELECT COUNT(*) FROM analytics.item_categories)
+                """
+            )
+            loaded_raw, loaded_prices, loaded_categories = cur.fetchone()
+            if (loaded_raw, loaded_prices, loaded_categories) != (
+                total_rows,
+                price_rows,
+                category_rows,
+            ):
+                raise RuntimeError(
+                    "Row count mismatch after item_properties load: "
+                    f"staged={(total_rows, price_rows, category_rows)} "
+                    f"loaded={(loaded_raw, loaded_prices, loaded_categories)}"
+                )
+            set_meta(conn, "item_properties_sha256", combined_sha)
+            set_meta(conn, "item_properties_rows", str(loaded_raw))
+            set_meta(conn, "item_prices_rows", str(loaded_prices))
+            set_meta(conn, "item_categories_rows", str(loaded_categories))
+            set_meta(conn, "item_properties_source", DATASET_SOURCE)
+            set_meta(
+                conn,
+                "item_properties_loaded_at",
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            )
+        logger.info(
+            "Loaded item_properties: %d raw rows, %d price snapshots, %d category snapshots",
+            loaded_raw,
+            loaded_prices,
+            loaded_categories,
+        )
+
+
 def main() -> None:
     """Run all loader stages in order."""
     wait_for_greenplum()
     ensure_events_csv()
+    ensure_item_properties_csvs()
     ensure_database()
     bootstrap_database()
     sha256 = sha256_file(EVENTS_CSV)
     load_events(sha256)
+    load_item_properties()
     logger.info("Loader finished successfully")
 
 

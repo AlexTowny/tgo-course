@@ -45,7 +45,11 @@ services:
       EVENTS_CSV: /data/raw/events.csv
       KAGGLE_DATASET: retailrocket/ecommerce-dataset/versions/1
       KAGGLE_FILE: events.csv
+      ITEM_PROPERTIES_PART1_CSV: /data/raw/item_properties_part1.csv
+      ITEM_PROPERTIES_PART2_CSV: /data/raw/item_properties_part2.csv
       EXPECTED_SHA256: ${EXPECTED_SHA256:-3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7}
+      EXPECTED_ITEM_PROPERTIES_PART1_SHA256: ${EXPECTED_ITEM_PROPERTIES_PART1_SHA256:-30aad5aeca58b2dc27dcc73e1708565f5818e45adb3eb57401f91e87355b0b81}
+      EXPECTED_ITEM_PROPERTIES_PART2_SHA256: ${EXPECTED_ITEM_PROPERTIES_PART2_SHA256:-d5e7d1a91dc40f522aeb596b267e6c87d8aed689a7192d12369cfb165eb987e5}
       FORCE_RELOAD: ${FORCE_RELOAD:-0}
     volumes:
       - ./data/raw:/data/raw

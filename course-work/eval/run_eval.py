@@ -1,4 +1,4 @@
-"""Run the 40-question evaluation set against the inference HTTP API and log to MLflow."""
+"""Run the evaluation question set against the inference HTTP API and log to MLflow."""
 
 from __future__ import annotations
 
@@ -179,7 +179,7 @@ def log_to_mlflow(
             {
                 "profile": profile,
                 "stage": "evaluation",
-                "test_set": "retailrocket-events-40-v1",
+                "test_set": "retailrocket-events-item-properties-44-v1",
             }
         )
         metric_values = {

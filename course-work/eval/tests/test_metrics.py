@@ -23,6 +23,9 @@ from run_eval import load_questions  # noqa: E402
         ("42.", "42"),
         ("42,000", "42000"),
         ("42000.0", "42000"),
+        ("508,522,584.00", "508522584"),
+        ("12.50", "12.5"),
+        ("0.500", "0.5"),
         ("YES", "yes"),
         ("No!", "no"),
         ("Unknown", "unknown"),
@@ -124,10 +127,20 @@ def test_compute_metrics_rejects_empty_input() -> None:
 
 def test_question_set_is_valid_and_balanced() -> None:
     questions = load_questions(EVAL_ROOT / "questions.jsonl")
-    assert len(questions) == 40
-    assert len({item["id"] for item in questions}) == 40
+    assert len(questions) == 44
+    assert len({item["id"] for item in questions}) == 44
     answers = [item["expected"] for item in questions]
     assert answers.count("yes") == 6
     assert answers.count("no") == 6
-    assert answers.count("unknown") == 4
-    assert sum(item["answer_type"] == "integer" for item in questions) == 24
+    assert answers.count("unknown") == 2
+    assert sum(item["answer_type"] == "integer" for item in questions) == 29
+    assert sum(item["answer_type"] == "decimal" for item in questions) == 1
+    groups = {item["group"] for item in questions}
+    assert groups == {
+        "basic_counts",
+        "filters",
+        "comparisons",
+        "advanced",
+        "controls",
+        "item_properties",
+    }

@@ -14,10 +14,11 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 _SPACE_AROUND = " \t\r\n.!\"'`"
-_INTEGER_RE = re.compile(r"^-?\d+$")
+_NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 def normalize_answer(value: Any) -> str:
@@ -33,11 +34,15 @@ def normalize_answer(value: Any) -> str:
     if text in {"yes", "no", "unknown"}:
         return text
     candidate = text.replace(",", "").replace("_", "").replace(" ", "")
-    if candidate.endswith(".0"):
-        candidate = candidate[:-2]
-    if _INTEGER_RE.fullmatch(candidate):
-        return str(int(candidate))
-    return text
+    if not _NUMBER_RE.fullmatch(candidate):
+        return text
+    try:
+        number = Decimal(candidate)
+    except InvalidOperation:
+        return text
+    if number == number.to_integral_value():
+        return str(int(number))
+    return format(number.normalize(), "f")
 
 
 def answers_match(predicted: Any, expected: Any) -> bool:
