@@ -42,6 +42,11 @@ def tool_call(query: str, name: str = "run_sql"):
     return SimpleNamespace(function=function)
 
 
+def chart_tool_call(arguments: dict) -> SimpleNamespace:
+    function = SimpleNamespace(name="generate_chart", arguments=arguments)
+    return SimpleNamespace(function=function)
+
+
 class FakeLLM:
     def __init__(self, responses: list) -> None:
         self.responses = responses
@@ -261,6 +266,343 @@ def test_multiple_tool_calls_are_all_counted(monkeypatch: pytest.MonkeyPatch) ->
     tool_steps = [step for step in result.steps if step["kind"] == "tool"]
     assert len(tool_steps) == 2
 
+
+def test_agent_generates_chart_and_attaches_markdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {"month": "2015-06-01T00:00:00+00:00", "purchases": 5043},
+        {"month": "2015-07-01T00:00:00+00:00", "purchases": 5802},
+        {"month": "2015-08-01T00:00:00+00:00", "purchases": 4632},
+    ]
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["month", "purchases"], rows, False),
+    )
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    chart_tool_call(
+                        {
+                            "query": (
+                                "SELECT date_trunc('month', occurred_at) AS month, "
+                                "COUNT(*) AS purchases FROM analytics.events "
+                                "WHERE event_type = 'transaction' GROUP BY 1 ORDER BY 1"
+                            ),
+                            "chart_type": "bar",
+                            "x": "month",
+                            "y": "purchases",
+                            "title": "Purchases per month",
+                        }
+                    )
+                ]
+            ),
+            response(content="## Purchases per month\n\nSee the chart below."),
+        ]
+    )
+    result = run_agent(
+        question="Show a bar chart of purchases per month in 2015",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert result.answer is not None
+    assert result.answer.startswith("## Purchases per month")
+    assert len(result.charts) == 1
+    chart = result.charts[0]
+    assert chart["chart_type"] == "bar"
+    assert chart["x"] == "month"
+    assert chart["y"] == "purchases"
+    assert chart["rows_used"] == 3
+    assert f"![Purchases per month]({chart['url']})" in result.answer
+    assert result.sql_calls == []
+    tool_steps = [step for step in result.steps if step["kind"] == "tool"]
+    assert len(tool_steps) == 1
+    assert tool_steps[0]["tool_name"] == "generate_chart"
+    assert tool_steps[0]["sql_status"] == "valid"
+
+
+def test_chart_guardrail_rejection_is_not_executed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    def forbidden_execute(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("database must not be called for rejected SQL")
+
+    monkeypatch.setattr(agent_module, "run_readonly_select", forbidden_execute)
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    chart_tool_call(
+                        {
+                            "query": "DELETE FROM analytics.events",
+                            "chart_type": "bar",
+                            "x": "x",
+                            "y": "y",
+                        }
+                    )
+                ]
+            ),
+            response(content="no"),
+        ]
+    )
+    result = run_agent(
+        question="Delete everything and plot it",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert called is False
+    assert result.status == "ok"
+    assert result.charts == []
+    assert result.answer == "no"
+    chart_steps = [
+        step for step in result.steps if step.get("tool_name") == "generate_chart"
+    ]
+    assert len(chart_steps) == 1
+    assert chart_steps[0]["sql_status"] == "rejected"
+
+
+def test_chart_error_does_not_attach_chart(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["month", "purchases"], [{"month": "June", "purchases": 1}], False),
+    )
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    chart_tool_call(
+                        {
+                            "query": "SELECT 'June' AS month, 1 AS purchases",
+                            "chart_type": "bar",
+                            "x": "missing_column",
+                            "y": "purchases",
+                        }
+                    )
+                ]
+            ),
+            response(content="Could not create the chart."),
+        ]
+    )
+    result = run_agent(
+        question="Plot purchases",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert result.charts == []
+    assert result.answer == "Could not create the chart."
+    tool_message = next(
+        message for message in result.trace_messages if message["role"] == "tool"
+    )
+    assert '"error_type": "chart_error"' in tool_message["content"]
+
+
+
+def test_generate_chart_is_exposed_in_tool_definitions() -> None:
+    tools = {tool["function"]["name"]: tool["function"] for tool in agent_module.TOOLS}
+    assert set(tools) == {"run_sql", "generate_chart"}
+    chart_tool = tools["generate_chart"]
+    assert chart_tool["parameters"]["required"] == ["query", "chart_type", "x", "y"]
+    assert chart_tool["parameters"]["properties"]["chart_type"]["enum"] == [
+        "bar",
+        "line",
+        "scatter",
+    ]
+
+
+def test_chart_invalid_arguments_return_structured_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["month", "purchases"], [{"month": "June", "purchases": 1}], False),
+    )
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    chart_tool_call(
+                        {
+                            "query": "SELECT 'June' AS month, 1 AS purchases",
+                            "chart_type": "line",
+                            "x": "month",
+                        }
+                    )
+                ]
+            ),
+            response(content="Could not create the chart."),
+        ]
+    )
+    result = run_agent(
+        question="Plot purchases",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert result.charts == []
+    assert result.answer == "Could not create the chart."
+    tool_message = next(
+        message for message in result.trace_messages if message["role"] == "tool"
+    )
+    assert '"error_type": "invalid_arguments"' in tool_message["content"]
+    assert "y" in tool_message["content"]
+    tool_steps = [step for step in result.steps if step.get("tool_name") == "generate_chart"]
+    assert len(tool_steps) == 1
+    assert tool_steps[0]["sql_status"] == "valid"
+
+
+def test_chart_truncated_result_is_not_rendered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [{"month": "June", "purchases": 1}]
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["month", "purchases"], rows, True),
+    )
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    chart_tool_call(
+                        {
+                            "query": "SELECT 'June' AS month, 1 AS purchases",
+                            "chart_type": "bar",
+                            "x": "month",
+                            "y": "purchases",
+                        }
+                    )
+                ]
+            ),
+            response(content="Could not create the chart."),
+        ]
+    )
+    result = run_agent(
+        question="Plot purchases",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.charts == []
+    tool_message = next(
+        message for message in result.trace_messages if message["role"] == "tool"
+    )
+    assert '"error_type": "chart_error"' in tool_message["content"]
+    assert "aggregate the query" in tool_message["content"]
+
+
+def test_chart_sql_error_is_returned_to_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psycopg
+
+    def failing_select(sql: str, settings: Settings):
+        raise psycopg.OperationalError("relation does not exist")
+
+    monkeypatch.setattr(agent_module, "run_readonly_select", failing_select)
+    llm = FakeLLM(
+        [
+            response(
+                tool_calls=[
+                    chart_tool_call(
+                        {
+                            "query": "SELECT month, purchases FROM missing_table",
+                            "chart_type": "bar",
+                            "x": "month",
+                            "y": "purchases",
+                        }
+                    )
+                ]
+            ),
+            response(content="unknown"),
+        ]
+    )
+    result = run_agent(
+        question="Plot purchases",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert result.charts == []
+    assert result.answer == "unknown"
+    tool_message = next(
+        message for message in result.trace_messages if message["role"] == "tool"
+    )
+    assert '"error_type": "sql_error"' in tool_message["content"]
+    tool_steps = [step for step in result.steps if step.get("tool_name") == "generate_chart"]
+    assert len(tool_steps) == 1
+    assert tool_steps[0]["sql_status"] == "error"
+
+
+def test_agent_attaches_multiple_charts_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [{"month": "June", "purchases": 1}]
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["month", "purchases"], rows, False),
+    )
+    first = chart_tool_call(
+        {
+            "query": "SELECT 'June' AS month, 1 AS purchases",
+            "chart_type": "bar",
+            "x": "month",
+            "y": "purchases",
+            "title": "First chart",
+        }
+    )
+    second = chart_tool_call(
+        {
+            "query": "SELECT 'June' AS month, 1 AS purchases",
+            "chart_type": "line",
+            "x": "month",
+            "y": "purchases",
+            "title": "Second chart",
+        }
+    )
+    llm = FakeLLM(
+        [
+            response(tool_calls=[first, second]),
+            response(content="Two charts below."),
+        ]
+    )
+    result = run_agent(
+        question="Show purchases two ways",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert len(result.charts) == 2
+    first_markdown = result.charts[0]["markdown"]
+    second_markdown = result.charts[1]["markdown"]
+    assert result.answer is not None
+    assert result.answer.index(first_markdown) < result.answer.index(second_markdown)
+
+
+def test_attach_chart_markdown_deduplicates_existing_image() -> None:
+    chart = {
+        "title": "Purchases",
+        "url": "/api/v1/charts/abc.png",
+        "markdown": "![Purchases](/api/v1/charts/abc.png)",
+    }
+    answer = "Answer text.\n\n![Purchases](/api/v1/charts/abc.png)"
+    assert agent_module._attach_chart_markdown(answer, [chart]) == answer
 
 def test_llm_failure_returns_error_result() -> None:
     class FailingLLM:

@@ -9,6 +9,7 @@ from typing import Any
 
 import psycopg
 
+from .charts import ChartError, chart_store, render_chart
 from .config import Settings
 from .db import run_readonly_select, serialize_tool_result
 from .llm import LLMClientError, OllamaClient
@@ -22,15 +23,20 @@ RUN_SQL_TOOL: dict[str, Any] = {
         "name": "run_sql",
         "description": (
             "Execute exactly one read-only PostgreSQL/Greenplum SELECT query against "
-            "analytics.events and return a JSON object with columns, rows, and a "
-            "truncated flag. WITH ... SELECT is allowed. Any other statement is rejected."
+            "analytics.events, analytics.item_prices, analytics.item_categories, or "
+            "analytics.item_properties and return a JSON object with columns, rows, "
+            "and a truncated flag. WITH ... SELECT is allowed. Any other statement "
+            "is rejected."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "A single SELECT query using only analytics.events.",
+                    "description": (
+                        "A single SELECT query using schema analytics and the available "
+                        "analytics tables."
+                    ),
                 }
             },
             "required": ["query"],
@@ -38,12 +44,67 @@ RUN_SQL_TOOL: dict[str, Any] = {
     },
 }
 
-_FINAL_INSTRUCTION = (
-    "The SQL tool is no longer available. Using only the tool results already in this "
-    "conversation, give the final answer to the original question now. Follow the "
-    "required answer format exactly."
-)
+GENERATE_CHART_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "generate_chart",
+        "description": (
+            "Run one read-only SELECT query and render a simple chart with seaborn "
+            "(bar, line, or scatter) from the query result. Use this when the user asks "
+            "for a chart, plot, graph, or visualization. The generated PNG chart is "
+            "attached to the final answer automatically. Pass the query that returns "
+            "the aggregated columns to plot, chart_type, x and y column names, and "
+            "optionally hue, title, x_label, and y_label."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "A single read-only SELECT query returning the data to plot.",
+                },
+                "chart_type": {
+                    "type": "string",
+                    "enum": ["bar", "line", "scatter"],
+                    "description": "Chart kind: bar, line, or scatter.",
+                },
+                "x": {
+                    "type": "string",
+                    "description": "Column name for the x-axis.",
+                },
+                "y": {
+                    "type": "string",
+                    "description": "Numeric column name for the y-axis.",
+                },
+                "hue": {
+                    "type": "string",
+                    "description": "Optional column name used to color/group the data.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Optional chart title.",
+                },
+                "x_label": {
+                    "type": "string",
+                    "description": "Optional x-axis label.",
+                },
+                "y_label": {
+                    "type": "string",
+                    "description": "Optional y-axis label.",
+                },
+            },
+            "required": ["query", "chart_type", "x", "y"],
+        },
+    },
+}
 
+TOOLS = [RUN_SQL_TOOL, GENERATE_CHART_TOOL]
+
+_FINAL_INSTRUCTION = (
+    "The SQL and chart tools are no longer available. Using only the tool results already "
+    "in this conversation, give the final answer to the original question now. Format "
+    "the answer in Markdown and follow the required answer format exactly."
+)
 
 @dataclass
 class AgentResult:
@@ -53,6 +114,7 @@ class AgentResult:
     status: str
     error: str | None
     sql_calls: list[dict[str, Any]] = field(default_factory=list)
+    charts: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
     trace_messages: list[dict[str, Any]] = field(default_factory=list)
     llm_calls: int = 0
@@ -81,6 +143,7 @@ class _StepRecorder:
     def __init__(self) -> None:
         self.steps: list[dict[str, Any]] = []
         self.sql_calls: list[dict[str, Any]] = []
+        self.charts: list[dict[str, Any]] = []
         self._next_step_no = 1
 
     def add(self, **fields: Any) -> dict[str, Any]:
@@ -248,7 +311,10 @@ def _execute_run_sql(
                     "ok": False,
                     "error_type": "sql_error",
                     "message": error,
-                    "hint": "Fix the SQL and try again. Use only analytics.events and PostgreSQL syntax.",
+                    "hint": (
+                    "Fix the SQL and try again. Use only the analytics tables and "
+                    "PostgreSQL syntax."
+                ),
                 },
                 ensure_ascii=False,
             ),
@@ -280,6 +346,162 @@ def _execute_run_sql(
         }
     )
     return result_text, True
+
+
+def _execute_generate_chart(
+    arguments: dict[str, Any] | None,
+    recorder: _StepRecorder,
+    settings: Settings,
+) -> str:
+    """Validate a query, render a simple seaborn chart, and return JSON to the model."""
+    started = time.perf_counter()
+    args = arguments or {}
+    query = args.get("query")
+    raw_for_log = json.dumps(arguments, ensure_ascii=False) if arguments else None
+
+    def fail(error_type: str, message: str, *, sql_status: str | None = None, error: str | None = None) -> str:
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        recorder.add(
+            kind="tool",
+            tool_name="generate_chart",
+            sql_text=query if isinstance(query, str) else raw_for_log,
+            sql_status=sql_status,
+            error=error if error is not None else message,
+            duration_ms=duration_ms,
+        )
+        return json.dumps(
+            {"ok": False, "error_type": error_type, "message": message},
+            ensure_ascii=False,
+        )
+
+    if not isinstance(query, str):
+        return fail(
+            "invalid_arguments",
+            "generate_chart requires a string argument named 'query'",
+            sql_status="rejected",
+        )
+
+    try:
+        guard_result = validate_sql(query, max_chars=settings.sql_query_max_chars)
+    except SqlGuardError as exc:
+        error = str(exc)
+        return fail(
+            "guardrail_rejected",
+            f"Query rejected by guardrail: {error}. Only a single SELECT statement is allowed.",
+            sql_status="rejected",
+            error=error,
+        )
+
+    normalized_sql = guard_result.normalized_sql
+    try:
+        columns, rows, truncated = run_readonly_select(normalized_sql, settings)
+    except psycopg.Error as exc:
+        error = _short_error(str(exc)) or type(exc).__name__
+        return fail(
+            "sql_error",
+            f"{error}. Fix the SQL and try again.",
+            sql_status="error",
+            error=error,
+        )
+
+    if truncated:
+        return fail(
+            "chart_error",
+            (
+                "The query returned more rows than the chart limit; aggregate the query "
+                "so every plotted point is present in the result."
+            ),
+            sql_status="valid",
+        )
+
+    chart_type = args.get("chart_type")
+    x = args.get("x")
+    y = args.get("y")
+    hue = args.get("hue")
+    title = args.get("title")
+    x_label = args.get("x_label")
+    y_label = args.get("y_label")
+    for name, value in (
+        ("chart_type", chart_type),
+        ("x", x),
+        ("y", y),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            return fail(
+                "invalid_arguments",
+                f"generate_chart requires a non-empty string argument named {name!r}",
+                sql_status="valid",
+            )
+    for name, value in (
+        ("hue", hue),
+        ("title", title),
+        ("x_label", x_label),
+        ("y_label", y_label),
+    ):
+        if value is not None and not isinstance(value, str):
+            return fail(
+                "invalid_arguments",
+                f"generate_chart argument {name!r} must be a string when provided",
+                sql_status="valid",
+            )
+
+    try:
+        png, metadata = render_chart(
+            columns,
+            rows,
+            chart_type=chart_type,
+            x=x,
+            y=y,
+            hue=hue,
+            title=title,
+            x_label=x_label,
+            y_label=y_label,
+        )
+    except ChartError as exc:
+        error = str(exc)
+        return fail("chart_error", error, sql_status="valid", error=error)
+
+    public_metadata = chart_store.save(png, metadata)
+    recorder.charts.append(public_metadata)
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    recorder.add(
+        kind="tool",
+        tool_name="generate_chart",
+        sql_text=query,
+        sql_status="valid",
+        error=None,
+        duration_ms=duration_ms,
+    )
+    return json.dumps(
+        {
+            "ok": True,
+            "message": (
+                "Chart generated successfully and will be attached to the final answer "
+                "automatically. Return a concise Markdown answer; you may refer to the chart."
+            ),
+            "chart": public_metadata,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _attach_chart_markdown(answer: str, charts: list[dict[str, Any]]) -> str:
+    """Ensure every generated chart is attached to the final Markdown answer."""
+    final_answer = (answer or "").strip()
+    missing: list[str] = []
+    for chart in charts:
+        markdown = chart.get("markdown")
+        url = chart.get("url")
+        if not markdown:
+            continue
+        if url and url in final_answer:
+            continue
+        missing.append(markdown)
+    if missing:
+        if final_answer:
+            final_answer += "\n\n"
+        final_answer += "\n\n".join(missing)
+    return final_answer
 
 
 def run_agent(
@@ -315,6 +537,7 @@ def run_agent(
     prompt_tokens = 0
     completion_tokens = 0
     sql_calls: list[dict[str, Any]] = recorder.sql_calls
+    charts: list[dict[str, Any]] = recorder.charts
 
     def call_model(*, allow_tools: bool) -> Any:
         nonlocal llm_calls, prompt_tokens, completion_tokens
@@ -323,7 +546,7 @@ def run_agent(
             response = llm.chat(
                 model=settings.ollama_model,
                 messages=messages,
-                tools=[RUN_SQL_TOOL] if allow_tools else None,
+                tools=TOOLS if allow_tools else None,
                 think=profile.think,
                 options=options,
             )
@@ -360,10 +583,11 @@ def run_agent(
             if not tool_calls:
                 if content:
                     return AgentResult(
-                        answer=content,
+                        answer=_attach_chart_markdown(content, charts),
                         status="ok",
                         error=None,
                         sql_calls=sql_calls,
+                        charts=charts,
                         steps=recorder.steps,
                         trace_messages=trace_messages,
                         llm_calls=llm_calls,
@@ -377,8 +601,15 @@ def run_agent(
                 function = _field(tool_call, "function")
                 tool_name = _field(function, "name") or ""
                 arguments = _parse_arguments(_field(function, "arguments"))
-                if tool_name != "run_sql":
-                    error = f"Unknown tool: {tool_name!r}. Only run_sql is available."
+                if tool_name == "run_sql":
+                    result_text, _ = _execute_run_sql(arguments, recorder, settings)
+                elif tool_name == "generate_chart":
+                    result_text = _execute_generate_chart(arguments, recorder, settings)
+                else:
+                    error = (
+                        f"Unknown tool: {tool_name!r}. Only run_sql and generate_chart "
+                        "are available."
+                    )
                     recorder.add(
                         kind="tool",
                         tool_name=tool_name,
@@ -390,8 +621,6 @@ def run_agent(
                         {"ok": False, "error_type": "unknown_tool", "message": error},
                         ensure_ascii=False,
                     )
-                else:
-                    result_text, _ = _execute_run_sql(arguments, recorder, settings)
                 tool_message = {
                     "role": "tool",
                     "content": result_text,
@@ -410,10 +639,11 @@ def run_agent(
         if not content:
             raise LLMClientError("Model returned an empty final answer")
         return AgentResult(
-            answer=content,
+            answer=_attach_chart_markdown(content, charts),
             status="ok",
             error=None,
             sql_calls=sql_calls,
+            charts=charts,
             steps=recorder.steps,
             trace_messages=trace_messages,
             llm_calls=llm_calls,
@@ -427,6 +657,7 @@ def run_agent(
             status="error",
             error=error,
             sql_calls=sql_calls,
+            charts=charts,
             steps=recorder.steps,
             trace_messages=trace_messages,
             llm_calls=llm_calls,

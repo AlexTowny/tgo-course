@@ -38,6 +38,20 @@ class SqlCallInfo(BaseModel):
     preview: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class ChartInfo(BaseModel):
+    """One generated chart attached to an agent response."""
+
+    id: str
+    title: str
+    chart_type: Literal["bar", "line", "scatter"]
+    x: str
+    y: str
+    hue: str | None = None
+    rows_used: int
+    url: str
+    markdown: str
+
+
 class TraceToolCall(BaseModel):
     """One tool call emitted by the model."""
 
@@ -74,6 +88,7 @@ class AskResponse(BaseModel):
     tokens: TokenUsage
     llm_calls: int
     sql_calls: list[SqlCallInfo]
+    charts: list[ChartInfo] = Field(default_factory=list)
     trace: AgentTrace | None = None
     error: str | None = None
     created_at: str

@@ -25,6 +25,17 @@ from app.sql_guard import SqlGuardError, validate_sql
         "UNION ALL SELECT 'evening', COUNT(*) FROM analytics.events",
         "SELECT 1 INTERSECT SELECT 2",
         "SELECT 1 EXCEPT SELECT 2",
+        "SELECT price FROM analytics.item_prices WHERE item_id = 59481 "
+        "AND observed_at <= TIMESTAMP '2015-07-01 00:00:00' "
+        "ORDER BY observed_at DESC LIMIT 1",
+        "SELECT COUNT(DISTINCT category_id) FROM analytics.item_categories",
+        "SELECT COUNT(*) FROM analytics.item_properties",
+        "SELECT COUNT(*) FROM analytics.events AS e "
+        "JOIN analytics.item_prices AS p ON p.item_id = e.item_id",
+        "SELECT COUNT(DISTINCT e.item_id) FROM analytics.events AS e "
+        "JOIN analytics.item_categories AS c ON c.item_id = e.item_id",
+        "SELECT COUNT(DISTINCT p.item_id) FROM analytics.item_prices AS p "
+        "JOIN analytics.item_categories AS c ON c.item_id = p.item_id",
     ],
 )
 def test_allows_read_only_selects(query: str) -> None:
@@ -51,6 +62,10 @@ def test_allows_read_only_selects(query: str) -> None:
         "SET statement_timeout = 0",
         "BEGIN",
         "COMMIT",
+        "UPDATE analytics.item_prices SET price = 0",
+        "DELETE FROM analytics.item_categories",
+        "DROP TABLE analytics.item_properties",
+        "INSERT INTO analytics.item_properties VALUES (now(), 1, '790', 'n1.000')",
     ],
 )
 def test_rejects_data_modification_and_ddl(query: str) -> None:
@@ -107,3 +122,30 @@ def test_rejects_multiline_comment_trick_with_second_statement() -> None:
 def test_rejects_overlong_query() -> None:
     with pytest.raises(SqlGuardError, match="longer than"):
         validate_sql("SELECT " + "1 + " * 2000 + "1", max_chars=100)
+
+
+def test_allows_efficient_revenue_join_query() -> None:
+    query = """
+        WITH purchases AS (
+            SELECT item_id, occurred_at, COUNT(*) AS purchase_count
+            FROM analytics.events
+            WHERE event_type = 'transaction'
+              AND occurred_at >= TIMESTAMP '2015-06-01 00:00:00'
+              AND occurred_at < TIMESTAMP '2015-07-01 00:00:00'
+            GROUP BY item_id, occurred_at
+        ), applicable AS (
+            SELECT p.item_id, p.occurred_at, p.purchase_count,
+                   MAX(ip.observed_at) AS observed_at
+            FROM purchases AS p
+            JOIN analytics.item_prices AS ip
+              ON ip.item_id = p.item_id AND ip.observed_at <= p.occurred_at
+            GROUP BY p.item_id, p.occurred_at, p.purchase_count
+        )
+        SELECT ROUND(SUM(ip.price * a.purchase_count), 2) AS total_revenue
+        FROM applicable AS a
+        JOIN analytics.item_prices AS ip
+          ON ip.item_id = a.item_id AND ip.observed_at = a.observed_at
+    """
+    result = validate_sql(query)
+    assert "analytics.item_prices" in result.normalized_sql
+    assert "analytics.events" in result.normalized_sql

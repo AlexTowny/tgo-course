@@ -7,9 +7,10 @@ import logging
 import time
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .agent import AgentResult, run_agent
+from .charts import chart_store
 from .config import Settings
 from .db import (
     fetch_metrics,
@@ -29,6 +30,7 @@ from .schemas import (
     AgentTrace,
     AskRequest,
     AskResponse,
+    ChartInfo,
     MetricsResponse,
     ProfileInfo,
     SqlCallInfo,
@@ -156,9 +158,27 @@ def ask(request: AskRequest) -> AskResponse:
         ),
         llm_calls=result.llm_calls,
         sql_calls=[SqlCallInfo(**call) for call in result.sql_calls],
+        charts=[ChartInfo(**chart) for chart in result.charts],
         trace=AgentTrace(messages=result.trace_messages, steps=result.steps),
         error=result.error,
         created_at=created_at.isoformat(),
+    )
+
+
+@app.get(
+    "/api/v1/charts/{chart_id}.png",
+    tags=["inference"],
+    responses={200: {"content": {"image/png": {}}}},
+)
+def get_chart(chart_id: str) -> Response:
+    """Serve a PNG chart generated during a recent request."""
+    stored = chart_store.get(chart_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Chart not found or expired")
+    return Response(
+        content=stored.png,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=300"},
     )
 
 

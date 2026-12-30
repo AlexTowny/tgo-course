@@ -29,7 +29,7 @@ PROFILES: dict[str, Profile] = {
         top_p=0.95,
         max_tool_rounds=4,
         num_ctx=4096,
-        max_output_tokens=256,
+        max_output_tokens=512,
         think=False,
     ),
     "prompt_v2": Profile(
@@ -40,7 +40,7 @@ PROFILES: dict[str, Profile] = {
         top_p=0.95,
         max_tool_rounds=4,
         num_ctx=4096,
-        max_output_tokens=256,
+        max_output_tokens=512,
         think=False,
     ),
     "final": Profile(
@@ -51,7 +51,7 @@ PROFILES: dict[str, Profile] = {
         top_p=0.9,
         max_tool_rounds=6,
         num_ctx=4096,
-        max_output_tokens=256,
+        max_output_tokens=512,
         think=False,
     ),
 }
