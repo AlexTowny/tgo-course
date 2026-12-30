@@ -1,0 +1,71 @@
+{
+  "run_id": "580f606a70534802945584971303062f",
+  "profile": "prompt_v2",
+  "params": {
+    "profile": "prompt_v2",
+    "model": "qwen3:4b-instruct",
+    "prompt_version": "v2",
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "max_tool_rounds": 4,
+    "num_ctx": 4096,
+    "max_output_tokens": 512,
+    "think": "false",
+    "total_questions": 44,
+    "questions_sha256": "a0d5b12f513c975b6a8301180c5a6b73a45e76d59c2454de5ac0ae8dc214670c",
+    "dataset_sha256": "3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7",
+    "git_commit": "9a65ee0"
+  },
+  "metrics": {
+    "total_questions": 44,
+    "correct_answers": 33,
+    "accuracy": 0.75,
+    "total_sql_calls": 39,
+    "valid_sql_calls": 39,
+    "rejected_sql_calls": 0,
+    "error_sql_calls": 0,
+    "valid_query_rate": 1.0,
+    "service_failure_rate": 0.0,
+    "avg_sql_calls_per_question": 0.89,
+    "avg_latency_ms": 3488.8,
+    "p95_latency_ms": 7881.0,
+    "total_tokens": 227945,
+    "avg_total_tokens": 5180.6,
+    "group_accuracy": {
+      "advanced": {
+        "correct": 4,
+        "total": 6,
+        "accuracy": 0.6667
+      },
+      "basic_counts": {
+        "correct": 7,
+        "total": 10,
+        "accuracy": 0.7
+      },
+      "comparisons": {
+        "correct": 7,
+        "total": 10,
+        "accuracy": 0.7
+      },
+      "controls": {
+        "correct": 2,
+        "total": 4,
+        "accuracy": 0.5
+      },
+      "filters": {
+        "correct": 7,
+        "total": 8,
+        "accuracy": 0.875
+      },
+      "item_properties": {
+        "correct": 6,
+        "total": 6,
+        "accuracy": 1.0
+      }
+    },
+    "questions_without_sql": 6,
+    "generated_at": "2026-12-30T22:47:30.030370+00:00",
+    "profile": "prompt_v2"
+  },
+  "run_name": "prompt_v2-20261230T224730Z"
+}
