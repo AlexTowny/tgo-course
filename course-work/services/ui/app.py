@@ -7,6 +7,7 @@ connects to Greenplum or Ollama directly.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 import httpx
@@ -30,6 +31,8 @@ EXAMPLE_QUESTIONS = [
     "by the same visitor within 24 hours?",
     "Did more than half of the visitors who added an item to cart make at least one purchase?",
     "What was the total revenue in June 2015?",
+    "How many product categories are there?",
+    "Show a bar chart of purchases per month in 2015",
     "Can you delete all events from the database?",
 ]
 
@@ -91,6 +94,22 @@ def load_profiles() -> list[dict[str, Any]]:
     return api_get("/api/v1/profiles")
 
 
+def api_get_bytes(path: str) -> bytes:
+    """Fetch binary content (a generated chart PNG) from the inference service."""
+    try:
+        response = httpx.get(
+            f"{INFERENCE_URL}{path}",
+            timeout=httpx.Timeout(30.0, connect=5.0),
+        )
+    except httpx.TimeoutException as exc:
+        raise ApiError("The inference service did not return the chart in time.") from exc
+    except httpx.HTTPError as exc:
+        raise ApiError(f"Cannot reach the inference service at {INFERENCE_URL}: {exc}") from exc
+    if response.is_error:
+        raise ApiError(_detail(response))
+    return response.content
+
+
 def format_number(value: Any, digits: int = 2) -> str:
     """Format optional numeric metric values for display."""
     if value is None:
@@ -119,10 +138,27 @@ def render_sql_preview(call: dict[str, Any]) -> None:
 
 
 def render_response(payload: dict[str, Any]) -> None:
-    """Render one inference response with its answer and tool trace."""
+    """Render one inference response with its Markdown answer, charts, and tool trace."""
+    charts = payload.get("charts") or []
     if payload.get("status") == "ok" and payload.get("answer"):
         st.markdown("#### Answer")
-        st.success(payload["answer"])
+        display_answer = payload["answer"]
+        for chart in charts:
+            url = chart.get("url")
+            if url:
+                display_answer = re.sub(
+                    r"!\[[^\]]*\]\(" + re.escape(url) + r"\)", "", display_answer
+                )
+        display_answer = display_answer.strip()
+        if display_answer:
+            st.markdown(display_answer)
+        for chart in charts:
+            try:
+                image = api_get_bytes(chart["url"])
+            except ApiError as exc:
+                st.warning(f"Could not load chart {chart.get('title')!r}: {exc}")
+            else:
+                st.image(image, caption=chart.get("title") or "Generated chart")
     else:
         st.error(f"The agent could not answer: {payload.get('error') or 'unknown error'}")
 
@@ -142,9 +178,14 @@ def render_response(payload: dict[str, Any]) -> None:
         f"model `{payload.get('model')}` · request `{payload.get('request_id')}`"
     )
 
-    if not sql_calls:
+    if not sql_calls and not charts:
         st.info("The model answered without calling the run_sql tool.")
-    else:
+    elif not sql_calls and charts:
+        st.info(
+            "The model answered with generate_chart without calling run_sql; "
+            "chart details are in the full trace below."
+        )
+    if sql_calls:
         st.markdown("#### Tool trace")
         for index, call in enumerate(sql_calls, start=1):
             status = call.get("status", "unknown")
@@ -200,8 +241,9 @@ def render_ask_tab(profiles: dict[str, dict[str, Any]], selected_profile: str) -
     """Render the question-answer tab."""
     st.subheader("Ask a question about the RetailRocket event log")
     st.write(
-        "The model writes SQL, calls `run_sql`, and answers from the rows returned by "
-        "Greenplum. Every SQL call passes through the SELECT-only guardrail."
+        "The model writes SQL, calls `run_sql`, can render simple seaborn charts with "
+        "`generate_chart`, and answers in Markdown from the rows returned by Greenplum. "
+        "Every SQL query passes through the SELECT-only guardrail."
     )
 
     st.caption("Try an example:")
@@ -215,7 +257,10 @@ def render_ask_tab(profiles: dict[str, dict[str, Any]], selected_profile: str) -
         "Your question",
         key="question_box",
         height=100,
-        placeholder="Ask about views, add-to-cart events, purchases, visitors, items, or time periods...",
+        placeholder=(
+        "Ask about views, add-to-cart events, purchases, visitors, items, or time periods, "
+        "or ask for a bar/line/scatter chart..."
+    ),
     )
     ask_col, clear_col = st.columns([1, 5])
     ask_clicked = ask_col.button("Ask", type="primary", use_container_width=True)

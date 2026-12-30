@@ -1,25 +1,25 @@
 flowchart LR
     User["User / Browser"]
     UI["UI service<br/>Streamlit<br/>:8501"]
-    Inf["Inference service<br/>FastAPI<br/>:8000<br/>agent loop + SQL guardrail"]
+    Inf["Inference service<br/>FastAPI<br/>:8000<br/>agent loop + SQL guardrail<br/>+ seaborn charts (PNG)"]
     Eval["Eval client<br/>container profile: eval"]
     Loader["Loader<br/>one-shot init container"]
     Ollama["Ollama server<br/>:11434"]
     Model["qwen3:4b-instruct<br/>local Qwen3-4B GGUF model"]
-    GP[("Greenplum 7<br/>:5432<br/>analytics.events<br/>service.query_logs<br/>service.agent_steps")]
+    GP[("Greenplum 7<br/>:5432<br/>analytics.events + item_prices<br/>item_categories + item_properties<br/>service.query_logs<br/>service.agent_steps")]
     MLflow[("MLflow 2.22 server + UI<br/>host :5001 -> container :5000<br/>experiments + artifacts")]
-    Kaggle["Kaggle dataset<br/>retailrocket/ecommerce-dataset<br/>events.csv only"]
+    Kaggle["Kaggle dataset<br/>retailrocket/ecommerce-dataset<br/>events.csv + item_properties_part1/2.csv"]
     Pull["ollama-pull<br/>one-shot init container"]
 
     User -->|"HTTP :8501"| UI
     User -->|"HTTP MLflow UI"| MLflow
-    UI -->|"HTTP JSON<br/>POST /api/v1/ask<br/>GET /api/v1/metrics, /api/v1/profiles"| Inf
+    UI -->|"HTTP JSON<br/>POST /api/v1/ask (Markdown + charts)<br/>GET /api/v1/charts/{id}.png<br/>GET /api/v1/metrics, /api/v1/profiles"| Inf
     Eval -->|"HTTP JSON<br/>POST /api/v1/ask (client=eval)"| Inf
     Eval -->|"HTTP REST<br/>params, metrics, artifacts"| MLflow
-    Inf -->|"HTTP /api/chat<br/>ollama Python client<br/>tool: run_sql"| Ollama
+    Inf -->|"HTTP /api/chat<br/>ollama Python client<br/>tools: run_sql, generate_chart"| Ollama
     Ollama -->|"loads and runs"| Model
     Inf -->|"psycopg / SQL<br/>role agent_ro: SELECT only"| GP
     Inf -->|"psycopg / SQL<br/>role agent_writer: INSERT logs"| GP
     Loader -->|"psycopg / COPY + INSERT<br/>role gpadmin"| GP
-    Loader -.->|"HTTPS download if data/raw/events.csv is absent"| Kaggle
+    Loader -.->|"HTTPS download if data/raw files are absent"| Kaggle
     Pull -->|"pull model into volume"| Ollama

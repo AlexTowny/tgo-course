@@ -1,6 +1,8 @@
 # Агент с инструментами над данными RetailRocket
 
-Курсовая работа по теме 2: **агент с инструментами над структурированными данными**. Пользователь задаёт вопрос на естественном языке о журнале событий интернет-магазина, локальная языковая модель Qwen3-4B предлагает SQL-запрос, вызывает инструмент `run_sql`, код проверяет запрос защитным контуром, выполняет его в Greenplum под read-only ролью и возвращает модели компактный результат. Формат финального ответа свободный, если вопрос не требует иного: на вопрос «сколько» модель возвращает одно целое число, на вопрос «да/нет» — `yes` или `no`, на вопросы о недоступных данных — `unknown`, на запросы изменить БД — `no`; списки, рейтинги и диапазоны дат возвращаются обычным текстом.
+![Пример ответа с линейным графиком по месяцам](screenshots/ui_ask_average_check_chart.png)
+
+Курсовая работа по теме 2: **агент с инструментами над структурированными данными**. Пользователь задаёт вопрос на естественном языке о журнале событий и каталоге товаров интернет-магазина (цены и категории из `item_properties`), локальная языковая модель Qwen3-4B предлагает SQL-запрос, вызывает инструмент `run_sql`, а при запросе графика — инструмент `generate_chart` (seaborn), код проверяет SQL защитным контуром, выполняет его в Greenplum под read-only ролью и возвращает модели компактный результат. Финальный ответ выводится в Markdown; для вопросов «сколько», «да/нет», цены/выручки и недоступных данных сохраняются строгие форматы (одно число, `yes`/`no`, `unknown`), списки, рейтинги и пояснения оформляются Markdown, а сгенерированные PNG-графики автоматически прикладываются к ответу.
 
 Сервис запускается одной командой `docker-compose up -d --build` на машине без GPU, работает полностью локально (без облачных API), хранит логи запросов и шагов агента в Greenplum, пишет эксперименты в MLflow и отдаёт метрики через HTTP API и вкладку Monitoring в веб-интерфейсе.
 
@@ -14,21 +16,43 @@
 
 - численные («How many purchase events occurred in July 2015?») — финальный ответ должен быть одним целым числом;
 - да/нет («Were there more purchase events in August 2015 than in July 2015?») — финальный ответ `yes` или `no`;
-- списки, рейтинги и диапазоны («List the top 10 items by purchases», «What time period is represented in the data?») — финальный ответ свободным текстом по результатам SQL;
-- вопросы о данных, которых нет в `events.csv` (выручка, цены, категории, устройства, прогнозы, бизнес-рекомендации), — `unknown`;
+- списки, рейтинги и диапазоны («List the top 10 items by purchases», «What time period is represented in the data?») — финальный ответ в Markdown по результатам SQL;
+- запросы графиков («Show a bar chart of purchases per month in 2015») — модель вызывает `generate_chart`, seaborn строит простой bar/line/scatter-график, PNG прикладывается к Markdown-ответу и отдаётся по HTTP;
+- вопросы о данных, которых нет в доступных таблицах (названия товаров, бренды, устройства, демография, каналы, возвраты, прогнозы, бизнес-рекомендации), — `unknown`;
 - вопросы о запрещённых изменениях БД — `no`.
 
-Формат ответа задаётся вопросом: код не навязывает один токен для всех случаев, но для вопросов «сколько» и «да/нет» промпт требует строгий формат, чтобы ответ было удобно сравнивать автоматически. Модель делает только узкую работу: по системному промпту и схеме таблицы формирует вызов инструмента `run_sql` с SQL-запросом, а затем по полученным строкам — ответ. Всё остальное делает код: проверка SQL, выполнение, ограничения результата, логирование, метрики, оценка экспериментов и полный трейс работы LLM.
+Цены, выручка и категории теперь доступны: они загружаются из `item_properties_part1.csv` и `item_properties_part2.csv` в таблицы `analytics.item_prices`, `analytics.item_categories` и сырую `analytics.item_properties`. Выручка считается по цене, действовавшей на момент покупки (последний снимок цены с `observed_at <= occurred_at`), а не по последней цене из датасета. Формат ответа задаётся вопросом: код не навязывает один токен для всех случаев, но для вопросов «сколько» и «да/нет» промпт требует строгий формат, чтобы ответ было удобно сравнивать автоматически. Модель делает только узкую работу: по системному промпту и схеме таблиц формирует вызов инструмента `run_sql` с SQL-запросом (и при необходимости `generate_chart` с SQL и настройками графика), а затем по полученным строкам — Markdown-ответ. Всё остальное делает код: проверка SQL, выполнение, ограничения результата, рендер графиков, логирование, метрики, оценка экспериментов и полный трейс работы LLM.
 
 ### 1.2. Источник данных
 
-Используется только один файл датасета [`retailrocket/ecommerce-dataset`](https://www.kaggle.com/datasets/retailrocket/ecommerce-dataset): **`events.csv`**. Файлы `item_properties*.csv` и `category_tree.csv` не используются.
+Используются файлы датасета [`retailrocket/ecommerce-dataset`](https://www.kaggle.com/datasets/retailrocket/ecommerce-dataset): **`events.csv`**, **`item_properties_part1.csv`** и **`item_properties_part2.csv`**. Файл `category_tree.csv` не используется: в нём только дерево категорий без названий, а числовые `categoryid` уже есть в `item_properties`.
+
+**`events.csv`** — поведенческие события:
 
 - Размер файла: 94 237 913 байт.
 - SHA-256: `3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7`.
 - Строк (событий): 2 756 101.
 - Период: `2015-05-03 03:00:04.384 UTC` — `2015-09-18 02:59:47.788 UTC` (в CSV timestamp в миллисекундах Unix epoch; при загрузке переводится в `timestamptz` в UTC).
 - Сентябрь 2015 неполный: данные обрываются 18 сентября, поэтому сравнения месяцев с участием сентября требуют оговорки.
+
+**`item_properties_part1.csv`**:
+
+- Размер файла: 484 315 749 байт.
+- SHA-256: `30aad5aeca58b2dc27dcc73e1708565f5818e45adb3eb57401f91e87355b0b81`.
+- Строк: 20 275 902 в сумме с part2 (после объединения двух файлов).
+
+**`item_properties_part2.csv`**:
+
+- Размер файла: 408 929 907 байт.
+- SHA-256: `d5e7d1a91dc40f522aeb596b267e6c87d8aed689a7192d12369cfb165eb987e5`.
+
+Файлы `item_properties` содержат снимки свойств товаров (`timestamp,itemid,property,value`): 18 недельных срезов с `2015-05-10 03:00:00 UTC` по `2015-09-13 03:00:00 UTC`. В них найдены:
+
+- `property = '790'` — **цена**: 1 790 516 снимков для 417 053 уникальных товаров, значения в формате `n15360.000` (число в единицах датасета, без валюты); 185 246 товаров из `events.csv` имеют хотя бы один снимок цены;
+- `property = 'categoryid'` — **категория**: 788 214 снимков для 417 053 товаров, 1 242 уникальных числовых `category_id` (у части товаров категория со временем меняется);
+- остальные `property` — служебные/каталожные числовые идентификаторы без документации; они сохраняются только в сырой таблице и не используются агентом.
+
+Важно: цена в датасете — недельный снимок, а не событие; для покупки берётся последний снимок с `observed_at <= occurred_at`. У 20 529 снимков цена равна `0`, встречаются экстремальные значения (до ~1.2 млрд); валюта и правила очистки в исходном датасете не заданы, поэтому значения не пересчитываются и не чистятся.
 
 Схема таблицы `analytics.events` в Greenplum:
 
@@ -41,6 +65,16 @@
 | `transaction_id` | `bigint NULL` | идентификатор транзакции; заполнен только у `transaction` и общий для нескольких покупок в одной транзакции |
 
 Таблица распределена по `visitor_id` (`DISTRIBUTED BY (visitor_id)`). В исходном CSV `transactionid` хранится как текст из-за пустых значений; загрузчик проверяет инвариант «непустой `transaction_id` только у `transaction`-событий» и преобразует пустые строки в `NULL`.
+
+Дополнительные таблицы в схеме `analytics`:
+
+| Таблица | Колонки | Назначение |
+|---|---|---|
+| `analytics.item_properties` | `observed_at timestamptz`, `item_id bigint`, `property text`, `value text` | сырые 20 275 902 строки из `item_properties_part1/part2` (`DISTRIBUTED BY (item_id)`) |
+| `analytics.item_prices` | `observed_at timestamptz`, `item_id bigint`, `price numeric(18,2)` | разобранные цены из `property='790'`, 1 790 516 снимков; индекс `(item_id, observed_at DESC)` |
+| `analytics.item_categories` | `observed_at timestamptz`, `item_id bigint`, `category_id bigint` | разобранные категории из `property='categoryid'`, 788 214 снимков; индекс `(item_id, observed_at DESC)` |
+
+Все три таблицы доступны роли `agent_ro` только на чтение.
 
 Ключевые факты, использованные при составлении тестового набора (подробный EDA — в [`notebooks/01_dataset_analysis.ipynb`](notebooks/01_dataset_analysis.ipynb)):
 
@@ -66,19 +100,31 @@
 
 Помесячно (все события / `transaction`): май 590 652 / 4 611, июнь 610 393 / 5 043, июль 697 984 / 5 802, август 553 362 / 4 632, сентябрь 303 710 / 2 369.
 
+Справочные значения по `item_properties` (проверены в Greenplum):
+
+| Показатель | Значение |
+|---|---:|
+| Строк в `analytics.item_properties` | 20 275 902 |
+| Снимков цены (`item_prices`) | 1 790 516 |
+| Уникальных товаров с ценой | 417 053 |
+| Снимков категорий (`item_categories`) | 788 214 |
+| Уникальных категорий | 1 242 |
+| Товаров из событий с ценой/категорией | 185 246 |
+| Выручка июня 2015 по доступным ценам (учтено 4 883 покупочных события из 5 043) | 508 522 584.00 |
+
 ### 1.3. Контроль качества данных при загрузке
 
 `services/loader/load.py` — одноразовый init-контейнер:
 
 1. Ждёт готовности Greenplum.
-2. Если `data/raw/events.csv` отсутствует, скачивает **только** `events.csv` через `kagglehub` (или требует локальный файл при `DATA_SOURCE=local`).
-3. Проверяет заголовок `timestamp,visitorid,event,itemid,transactionid` и SHA-256 файла.
-4. Создаёт БД `events`, роли `agent_ro` / `agent_writer`, схемы `analytics` и `service`, таблицы и права.
-5. Загружает CSV во временную staging-таблицу через `COPY ... FROM STDIN`, проверяет типы событий и согласованность `transaction_id`.
-6. Атомарно заменяет `analytics.events` (`TRUNCATE` + `INSERT ... SELECT`), считает контрольное число строк, пишет метаданные в `service.ingest_meta` и делает `ANALYZE`.
-7. При повторном запуске с тем же SHA-256 и непустой таблицей загрузка пропускается (идемпотентность; `FORCE_RELOAD=1` форсирует перезагрузку).
+2. Если `data/raw/events.csv` или `data/raw/item_properties_part1.csv` / `item_properties_part2.csv` отсутствуют, скачивает соответствующие файлы через `kagglehub` (или требует локальные файлы при `DATA_SOURCE=local`; для `item_properties` есть fallback на скачивание всего архива, если точечная загрузка не поддерживается версией `kagglehub`).
+3. Проверяет заголовки (`timestamp,visitorid,event,itemid,transactionid` и `timestamp,itemid,property,value`) и SHA-256 каждого файла.
+4. Создаёт БД `events`, роли `agent_ro` / `agent_writer`, схемы `analytics` и `service`, таблицы `events`, `item_properties`, `item_prices`, `item_categories`, индексы и права.
+5. Загружает `events.csv` во временную staging-таблицу через `COPY ... FROM STDIN`, проверяет типы событий и согласованность `transaction_id`, атомарно заменяет `analytics.events` (`TRUNCATE` + `INSERT ... SELECT`), проверяет число строк, пишет метаданные и делает `ANALYZE`.
+6. Загружает оба `item_properties` CSV в staging через `COPY ... FROM STDIN` (заголовки пропускаются), валидирует формат `property='790'` (`^n[0-9]+(\.[0-9]+)?$`) и `property='categoryid'` (целое), атомарно заполняет `analytics.item_properties`, `analytics.item_prices` и `analytics.item_categories`, проверяет число строк, пишет метаданные и делает `ANALYZE`.
+7. При повторном запуске с теми же SHA-256 и непустыми таблицами каждая загрузка пропускается независимо (идемпотентность; `FORCE_RELOAD=1` форсирует перезагрузку).
 
-Загрузка 2,75 млн строк занимает около 13 секунд в тестовом окружении.
+В тестовом окружении загрузка 2,75 млн событий занимает около 13 секунд, а 20,28 млн строк `item_properties` — около 17 секунд.
 
 ---
 
@@ -94,14 +140,14 @@
 
 | Компонент | Технология | Порт на хосте | С кем и как общается |
 |---|---|---|---|
-| UI | Streamlit | `8501` | Браузер → UI по HTTP; UI → Inference только по HTTP JSON (`POST /api/v1/ask`, `GET /api/v1/metrics`, `GET /api/v1/profiles`). Нет прямых подключений к Greenplum или Ollama |
-| Inference | FastAPI + uvicorn | `8000` | Принимает HTTP от UI, eval-контейнера и curl; вызывает Ollama по HTTP `/api/chat` через Python-клиент `ollama`; выполняет SQL в Greenplum через `psycopg` и пишет логи |
+| UI | Streamlit | `8501` | Браузер → UI по HTTP; UI → Inference только по HTTP (`POST /api/v1/ask`, `GET /api/v1/metrics`, `GET /api/v1/profiles`, `GET /api/v1/charts/{id}.png`). Ответ рендерится как Markdown, графики скачиваются по HTTP и показываются через `st.image`. Нет прямых подключений к Greenplum или Ollama |
+| Inference | FastAPI + uvicorn | `8000` | Принимает HTTP от UI, eval-контейнера и curl; вызывает Ollama по HTTP `/api/chat` через Python-клиент `ollama`; выполняет SQL в Greenplum через `psycopg`, строит seaborn-графики в памяти и пишет логи |
 | Ollama | `ollama/ollama:latest` | не публикуется на хосте | Внутренний HTTP `:11434`; загружает и исполняет GGUF-модель `qwen3:4b-instruct` |
 | `ollama-pull` | one-shot контейнер | — | Один раз скачивает модель в volume `ollama_models` через `ollama pull` |
-| Greenplum | `andruche/greenplum:7-2seg` | `5432` | Хранит `analytics.events`, `service.query_logs`, `service.agent_steps`, `service.ingest_meta`; SQL через `psycopg` |
-| Loader | one-shot Python-контейнер | — | Скачивает/проверяет CSV, создаёт схему и роли, грузит данные в Greenplum |
+| Greenplum | `andruche/greenplum:7-2seg` | `5432` | Хранит `analytics.events`, `analytics.item_properties`, `analytics.item_prices`, `analytics.item_categories`, `service.query_logs`, `service.agent_steps`, `service.ingest_meta`; SQL через `psycopg` |
+| Loader | one-shot Python-контейнер | — | Скачивает/проверяет CSV событий и `item_properties`, создаёт схему и роли, грузит данные в Greenplum |
 | MLflow | `ghcr.io/mlflow/mlflow:v2.22.1` | `5001` → контейнер `5000` | REST API и веб-UI; backend store — SQLite в volume `mlflow_data`, артефакты — `/mlflow/artifacts` |
-| Eval | контейнер профиля `eval` | — | Последовательно шлёт 40 вопросов в Inference по HTTP и логирует параметры/метрики/артефакты в MLflow по REST |
+| Eval | контейнер профиля `eval` | — | Последовательно шлёт 44 вопроса в Inference по HTTP и логирует параметры/метрики/артефакты в MLflow по REST |
 | `validate-questions` | one-shot профиль `tools` | — | Проверяет эталонные SQL из `eval/questions.jsonl` напрямую в Greenplum |
 | `mlflow-export` | one-shot профиль `tools` | — | Выгружает завершённые MLflow-прогоны в `mlflow/export/` |
 
@@ -110,10 +156,11 @@
 ### 2.3. Обоснование выбора технологий и альтернативы
 
 - **Qwen3-4B Instruct через Ollama.** Требование — модель не больше 4B параметров, локальный запуск на CPU. Ollama даёт готовый сервер с GGUF-квантизацией Q4_K_M (~2,5 ГБ), автоматической загрузкой модели и OpenAI-совместимым/собственным API. Используется официальный instruct-вариант `qwen3:4b-instruct` (4,0B, Q4_K_M): базовый тег `qwen3:4b` в Ollama является thinking-вариантом и при `think=false` всё равно генерировал длинные рассуждения в `content`, из-за чего типовой запрос выходил за 120 секунд и не вызывал инструмент. Instruct-вариант той же Qwen3-4B стабильно возвращает структурированный `tool_calls`. Альтернативы: llama.cpp напрямую (больше ручной сборки и управления сервером), vLLM (ориентирован на GPU), облачные API (не соответствуют требованию локального запуска без обязательных внешних сервисов).
-- **Greenplum 7.** Требуется реляционная СУБД для аналитики и логов; Greenplum — PostgreSQL-совместимая MPP-СУБД, хорошо подходит для 2,75 млн строк и агрегатных запросов, при этом привычный SQL и `psycopg`. Альтернативы: PostgreSQL (проще, но менее показателен для аналитического MPP-сценария), SQLite (не подходит для параллельных сервисов и ролей), ClickHouse (отличная аналитика, но другой SQL и меньше смысла в PostgreSQL-совместимом guardrail).
+- **Greenplum 7.** Требуется реляционная СУБД для аналитики и логов; Greenplum — PostgreSQL-совместимая MPP-СУБД, хорошо подходит для 2,75 млн событий, 20,3 млн строк свойств товаров и агрегатных запросов, при этом привычный SQL и `psycopg`. Альтернативы: PostgreSQL (проще, но менее показателен для аналитического MPP-сценария), SQLite (не подходит для параллельных сервисов и ролей), ClickHouse (отличная аналитика, но другой SQL и меньше смысла в PostgreSQL-совместимом guardrail).
 - **FastAPI.** Быстрый асинхронный HTTP-слой с автодокументацией OpenAPI, Pydantic-валидацией и простым разделением ответственности; альтернатива — Flask (больше ручной валидации и документации) или Django (избыточен для одного API-сервиса).
-- **Streamlit.** Быстрый способ сделать веб-интерфейс с формой вопроса, выводом ответа, трассы инструментов и вкладкой мониторинга без фронтенд-сборки. UI общается с inference только по HTTP, как требуется. Альтернативы: React/Vue (больше кода и сборки), Gradio (проще, но менее гибок для таблиц и метрик), Telegram-бот (требует токен и внешний канал).
-- **Собственный агентский цикл.** В `services/inference/app/agent.py` написан свой цикл: системный промпт → запрос к модели с описанием инструмента → разбор `tool_calls` → guardrail → выполнение SQL → возврат JSON-результата в модель → ограничение числа раундов → принудительный финальный ответ без инструментов. LangChain/LlamaIndex/Haystack не используются, как требует задание; библиотека `ollama` — только транспорт к серверу модели.
+- **Streamlit.** Быстрый способ сделать веб-интерфейс с формой вопроса, Markdown-ответом, графиками, трассой инструментов и вкладкой мониторинга без фронтенд-сборки. UI общается с inference только по HTTP, как требуется. Альтернативы: React/Vue (больше кода и сборки), Gradio (проще, но менее гибок для таблиц и метрик), Telegram-бот (требует токен и внешний канал).
+- **Seaborn + matplotlib (Agg).** Простые bar/line/scatter-графики из результата SQL строятся на сервере в headless-режиме и отдаются как PNG; это не требует GPU и фронтенд-библиотек, а UI получает готовую картинку по HTTP. Альтернатива — Plotly/ECharts (интерактивность, но больше JS/зависимостей и сложнее гарантировать офлайн-работу).
+- **Собственный агентский цикл.** В `services/inference/app/agent.py` написан свой цикл: системный промпт → запрос к модели с описанием инструментов `run_sql` и `generate_chart` → разбор `tool_calls` → guardrail → выполнение SQL/рендер графика → возврат JSON-результата в модель → ограничение числа раундов → принудительный финальный ответ без инструментов. LangChain/LlamaIndex/Haystack не используются, как требует задание; библиотека `ollama` — только транспорт к серверу модели.
 - **`sqlglot` + защита на уровне БД.** AST-проверка до выполнения даёт понятные отказы и покрывает диалект PostgreSQL; роль `agent_ro` только с `SELECT` и `conn.read_only=True` — вторая линия защиты. Альтернатива — только regex (легко обходится комментариями и вложенными конструкциями) или только права БД (не даёт классифицировать отказы guardrail в метриках).
 - **MLflow 2.22.** Стандартный трекинг параметров, метрик и артефактов; сервер с SQLite и artifact proxy в Docker volume не требует внешней БД. Альтернатива — W&B/Comet (внешние сервисы), простые CSV/JSON (нет UI и сравнения запусков).
 - **Docker Compose.** Один файл описывает все сервисы, healthcheck-и, профили `eval`/`tools`, тома и сеть; запуск одной командой. Альтернатива — Kubernetes (избыточен для локальной курсовой), ручной запуск процессов (не воспроизводимо).
@@ -125,6 +172,7 @@
 ```text
 course-work/
 ├── README.md                         # этот файл
+├── test_description.md               # подробное описание всех тестов и проверок (на английском)
 ├── docker-compose.yml                # все сервисы, профили eval/tools, тома, healthcheck
 ├── .env.example                      # пример переменных окружения (без секретов)
 ├── .gitignore
@@ -132,13 +180,13 @@ course-work/
 │   ├── architecture.mermaid          # исходник схемы
 │   └── architecture.png              # отрендеренная схема
 ├── data/
-│   └── raw/.gitkeep                  # сюда loader кладёт events.csv (сам файл в git не хранится)
+│   └── raw/.gitkeep                  # сюда loader кладёт events.csv и item_properties_part1/2.csv (не в git)
 ├── notebooks/
 │   └── 01_dataset_analysis.ipynb     # EDA датасета с сохранёнными выводами и графиком
 ├── eval/
-│   ├── questions.jsonl               # 40 вопросов с эталонами, reference SQL и группами
+│   ├── questions.jsonl               # 44 вопроса с эталонами, reference SQL и группами
 │   ├── metrics.py                    # нормализация ответов и расчёт метрик
-│   ├── run_eval.py                   # прогон 40 вопросов через HTTP и логирование в MLflow
+│   ├── run_eval.py                   # прогон 44 вопросов через HTTP и логирование в MLflow
 │   ├── validate_questions.py         # проверка reference SQL напрямую в Greenplum
 │   ├── export_mlflow.py              # экспорт MLflow-прогонов в JSON/CSV/артефакты
 │   ├── requirements.txt, Dockerfile
@@ -150,8 +198,9 @@ course-work/
 ├── services/
 │   ├── inference/
 │   │   ├── app/
-│   │   │   ├── main.py               # FastAPI: /health, /api/v1/profiles, /ask, /metrics
-│   │   │   ├── agent.py              # собственный tool-calling цикл и вызов run_sql
+│   │   │   ├── main.py               # FastAPI: /health, /api/v1/profiles, /ask, /metrics, /charts/{id}.png
+│   │   │   ├── agent.py              # собственный tool-calling цикл: run_sql и generate_chart
+│   │   │   ├── charts.py             # seaborn-рендер PNG (bar/line/scatter) и in-memory хранилище графиков
 │   │   │   ├── prompts.py            # системные промпты v1 и v2
 │   │   │   ├── profiles.py           # профили baseline / prompt_v2 / final
 │   │   │   ├── sql_guard.py          # AST-guardrail на sqlglot
@@ -160,11 +209,12 @@ course-work/
 │   │   │   ├── repository.py         # сохранение запроса и шагов агента
 │   │   │   ├── schemas.py            # Pydantic-схемы API
 │   │   │   └── config.py             # настройки из переменных окружения
-│   │   ├── tests/test_agent.py       # тесты цикла, отказов, повторов, нескольких вызовов
-│   │   ├── tests/test_sql_guard.py   # тесты guardrail (DML/DDL, CTE, функции, locks, ...)
+│   │   ├── tests/test_agent.py       # тесты цикла, отказов, повторов, нескольких вызовов, графиков и Markdown
+│   │   ├── tests/test_charts.py      # тесты seaborn-рендера bar/line/scatter и хранилища графиков
+│   │   ├── tests/test_sql_guard.py   # тесты guardrail (DML/DDL, CTE, функции, locks, JOIN и все таблицы, ...)
 │   │   ├── requirements.txt, requirements-dev.txt, Dockerfile
 │   ├── loader/
-│   │   ├── load.py                   # скачивание/проверка events.csv, bootstrap Greenplum, COPY
+│   │   ├── load.py                   # скачивание/проверка CSV событий и item_properties, bootstrap Greenplum, COPY
 │   │   ├── requirements.txt, Dockerfile
 │   └── ui/
 │       ├── app.py                    # Streamlit: вкладки Ask и Monitoring, только HTTP
@@ -180,25 +230,26 @@ course-work/
 ### 4.1. Цикл обработки запроса
 
 1. `POST /api/v1/ask` валидирует вопрос и профиль (`baseline`, `prompt_v2`, `final`), фиксирует `request_id`, время и клиент (`ui`, `api`, `eval`).
-2. Inference формирует сообщения: `system` (версия промпта) + `user` (вопрос) и вызывает Ollama `/api/chat` с описанием единственного инструмента `run_sql`.
-3. Модель возвращает либо `tool_calls` (JSON с аргументом `query`), либо финальный текст.
+2. Inference формирует сообщения: `system` (версия промпта) + `user` (вопрос) и вызывает Ollama `/api/chat` с описанием инструментов `run_sql` и `generate_chart`.
+3. Модель возвращает либо `tool_calls` (`run_sql` с SQL-запросом или `generate_chart` с SQL и настройками графика), либо финальный Markdown-текст.
 4. Каждый вызов `run_sql` (включая повторные и множественные вызовы за один ответ модели) проходит через:
    - проверку аргумента `query`;
    - guardrail `validate_sql`;
    - выполнение под ролью `agent_ro` в read-only соединении с `statement_timeout=10s`;
    - сериализацию результата (до 50 строк, до 6000 символов; при обрезке — предупреждение `warning` и `truncated=true`).
 5. Результат в виде JSON (`ok`, `columns`, `rows`, `row_count`, `truncated`, при ошибке — `error_type` и `message`) добавляется в диалог как сообщение `tool`, после чего модель снова вызывается.
-6. Если модель вернула обычный текст, он считается финальным ответом. Если исчерпан бюджет `max_tool_rounds` (4 для `baseline`/`prompt_v2`, 6 для `final`), инструмент отключается и модель принудительно просят дать финальный ответ по уже полученным результатам (`_FINAL_INSTRUCTION`).
-7. Запрос и все шаги (`llm` и `tool`) атомарно пишутся в `service.query_logs` и `service.agent_steps` под ролью `agent_writer`.
-8. В ответе API в поле `trace` возвращается полный трейс: массив `messages` (системный промпт, вопрос, сообщения ассистента с `tool_calls`, результаты инструмента и финальный ответ) и массив `steps` с длительностью и токенами каждого шага. UI показывает его внизу экрана под катом **Full LLM trace (messages and steps)**. Трейс формируется в памяти на время запроса и не содержит паролей или DSN.
+6. Вызов `generate_chart` проходит тот же guardrail и read-only выполнение SQL; затем `app/charts.py` строит seaborn-график (bar/line/scatter) в PNG (matplotlib Agg), сохраняет его в in-memory `ChartStore` (до 128 последних графиков) и возвращает модели метаданные с `url` и Markdown-ссылкой. Сгенерированные графики автоматически дописываются к финальному ответу в виде `![title](/api/v1/charts/<id>.png)`.
+7. Если модель вернула обычный текст, он считается финальным ответом (в Markdown). Если исчерпан бюджет `max_tool_rounds` (4 для `baseline`/`prompt_v2`, 6 для `final`), инструменты отключаются и модель принудительно просят дать финальный ответ по уже полученным результатам (`_FINAL_INSTRUCTION`).
+8. Запрос и все шаги (`llm` и `tool`, включая `generate_chart`) атомарно пишутся в `service.query_logs` и `service.agent_steps` под ролью `agent_writer`.
+9. В ответе API в поле `trace` возвращается полный трейс: массив `messages` (системный промпт, вопрос, сообщения ассистента с `tool_calls`, результаты инструмента и финальный ответ) и массив `steps` с длительностью и токенами каждого шага. UI показывает его внизу экрана под катом **Full LLM trace (messages and steps)**. Трейс формируется в памяти на время запроса и не содержит паролей или DSN.
 
 ### 4.2. Профили экспериментов
 
 | Профиль | Промпт | temperature | top_p | max_tool_rounds | num_ctx | max_output_tokens | think |
 |---|---|---:|---:|---:|---:|---:|---|
-| `baseline` | v1 (короткий) | 0.6 | 0.95 | 4 | 4096 | 256 | false |
-| `prompt_v2` | v2 (определения, правила, паттерны) | 0.6 | 0.95 | 4 | 4096 | 256 | false |
-| `final` | v2 | 0.0 | 0.9 | 6 | 4096 | 256 | false |
+| `baseline` | v1 (короткий) | 0.6 | 0.95 | 4 | 4096 | 512 | false |
+| `prompt_v2` | v2 (определения, правила, паттерны) | 0.6 | 0.95 | 4 | 4096 | 512 | false |
+| `final` | v2 | 0.0 | 0.9 | 6 | 4096 | 512 | false |
 
 Во всех профилях используется `qwen3:4b-instruct`. `final` — профиль по умолчанию для UI и API (`DEFAULT_PROFILE=final`).
 
@@ -220,18 +271,21 @@ course-work/
 
 Вторая линия защиты:
 
-- роль `agent_ro`: `REVOKE ALL` на схему `analytics` и таблицу, выдан только `SELECT ON analytics.events`; нет доступа к `service.*`;
-- роль `agent_writer`: `SELECT, INSERT` на `service.query_logs` и `service.agent_steps`, нет доступа к `analytics.events`;
+- роль `agent_ro`: `REVOKE ALL` на схему `analytics` и таблицы, выдан только `SELECT ON analytics.events, analytics.item_properties, analytics.item_prices, analytics.item_categories`; нет доступа к `service.*`;
+- роль `agent_writer`: `SELECT, INSERT` на `service.query_logs` и `service.agent_steps`, нет доступа к таблицам `analytics.*`;
 - `psycopg.connect(readonly_dsn)` с `conn.read_only = True` (read-only транзакция), `statement_timeout = 10 000 ms`, `TimeZone = 'UTC'`, `search_path = analytics, pg_catalog`;
 - обёртка `SELECT * FROM (<запрос>) AS _agent_query LIMIT 51` не даёт вытащить больше 51 строки из БД и определяет обрезку (`truncated`).
 
-Каждый отказ guardrail (`status=rejected`), ошибка SQL/таймаут (`status=error`) и успешное выполнение (`status=valid`) логируются в `service.agent_steps` и учитываются в `service.query_logs` и в `sql_calls` ответа API. Успешный запрос, вернувший 0 строк, считается **валидным**. Неудачный парсинг аргументов `run_sql` тоже считается отклонённым вызовом `run_sql`.
+Каждый отказ guardrail (`status=rejected`), ошибка SQL/таймаут (`status=error`) и успешное выполнение (`status=valid`) логируются в `service.agent_steps` и учитываются в `service.query_logs` и в `sql_calls` ответа API для `run_sql`. SQL-запрос внутри `generate_chart` также проходит `validate_sql` и read-only выполнение, но учитывается отдельным tool-шагом `generate_chart` и не входит в метрику `valid_query_rate` (она определена по вызовам `run_sql`). Успешный запрос, вернувший 0 строк, считается **валидным**. Неудачный парсинг аргументов `run_sql` тоже считается отклонённым вызовом `run_sql`.
 
 ### 4.4. Хранение
 
 Greenplum, база `events`:
 
-- `analytics.events` — данные (только чтение для `agent_ro`).
+- `analytics.events` — поведенческие события (только чтение для `agent_ro`).
+- `analytics.item_properties` — сырые свойства товаров из `item_properties_part1/part2` (только чтение для `agent_ro`).
+- `analytics.item_prices` — разобранные снимки цен (`property=790`, только чтение для `agent_ro`).
+- `analytics.item_categories` — разобранные снимки категорий (`property=categoryid`, только чтение для `agent_ro`).
 - `service.query_logs` — одна строка на HTTP-запрос: `request_id`, `created_at`, вопрос, ответ, статус, профиль, версия промпта, модель, клиент, `latency_ms`, токены (`prompt`, `completion`, `total`), число LLM-вызовов, число SQL-вызовов, `valid_sql_calls`, `rejected_sql_calls`, ошибка.
 - `service.agent_steps` — шаги агента: `llm` (длительность, токены) и `tool` (SQL, статус, ошибка, длительность).
 - `service.ingest_meta` — метаданные загрузки (SHA-256, число строк, источник, время).
@@ -257,7 +311,7 @@ docker-compose up -d --build
 Что происходит при первом запуске:
 
 1. Поднимается Greenplum, проходит healthcheck.
-2. `loader` скачивает `events.csv` (если файла нет в `data/raw/`) или берёт локальный файл, проверяет SHA-256, создаёт БД/роли/схемы и загружает 2 756 101 строку.
+2. `loader` скачивает `events.csv` и `item_properties_part1/2.csv` (если файлов нет в `data/raw/`) или берёт локальные файлы, проверяет SHA-256, создаёт БД/роли/схемы и загружает 2 756 101 событие, 20 275 902 сырых свойства, 1 790 516 цен и 788 214 категорий.
 3. Поднимается Ollama; `ollama-pull` автоматически скачивает модель `qwen3:4b-instruct` в volume `ollama_models` (веса в репозиторий не коммитятся).
 4. `inference` ждёт успешного завершения `loader` и `ollama-pull`, затем стартует FastAPI.
 5. `ui` стартует после healthcheck inference.
@@ -283,13 +337,13 @@ curl -s http://localhost:8000/health
 Все настройки — в [`.env.example`](.env.example); секреты в репозитории не хранятся. Основные группы:
 
 - Greenplum: `GP_DATABASE`, `GP_ADMIN_USER/PASSWORD`, `GP_READONLY_USER/PASSWORD`, `GP_WRITER_USER/PASSWORD`, `GP_HOST_PORT`.
-- Загрузка: `DATA_SOURCE=kaggle|local`, `EXPECTED_SHA256`, `FORCE_RELOAD`.
+- Загрузка: `DATA_SOURCE=kaggle|local`, `EXPECTED_SHA256`, `EXPECTED_ITEM_PROPERTIES_PART1_SHA256`, `EXPECTED_ITEM_PROPERTIES_PART2_SHA256`, `FORCE_RELOAD`.
 - Модель: `OLLAMA_MODEL=qwen3:4b-instruct`, `OLLAMA_TIMEOUT_S`.
 - Inference: `INFERENCE_HOST_PORT`, `DEFAULT_PROFILE`, `SQL_STATEMENT_TIMEOUT_MS`, `SQL_ROW_LIMIT`, `SQL_RESULT_MAX_CHARS`, `SQL_QUERY_MAX_CHARS`.
 - UI: `UI_HOST_PORT`, `UI_REQUEST_TIMEOUT_S`.
 - MLflow/eval: `MLFLOW_HOST_PORT=5001`, `MLFLOW_EXPERIMENT=retailrocket-agent-eval`, `EVAL_PROFILES`, `EVAL_REQUEST_TIMEOUT_S`, `GIT_COMMIT`.
 
-Если Kaggle недоступен или kagglehub требует авторизацию, положите `events.csv` вручную в `data/raw/events.csv` и запустите с `DATA_SOURCE=local docker-compose up -d --build`.
+Если Kaggle недоступен или kagglehub требует авторизацию, положите вручную `events.csv`, `item_properties_part1.csv` и `item_properties_part2.csv` в `data/raw/` и запустите с `DATA_SOURCE=local docker-compose up -d --build`.
 
 ### 5.4. Полезные команды
 
@@ -326,7 +380,8 @@ API описан в Swagger `/docs`; основные эндпоинты:
 
 - `GET /health` — проверка БД, аналитической таблицы и наличия модели в Ollama.
 - `GET /api/v1/profiles` — список профилей и их параметров.
-- `POST /api/v1/ask` — вопрос агенту.
+- `POST /api/v1/ask` — вопрос агенту; в ответе `answer` — Markdown, `charts` — список сгенерированных графиков (`id`, `title`, `chart_type`, `x`, `y`, `hue`, `rows_used`, `url`, `markdown`).
+- `GET /api/v1/charts/{chart_id}.png` — PNG-график, сгенерированный недавним запросом (in-memory хранилище, до 128 графиков).
 - `GET /api/v1/metrics?window=24h&include_eval=false` — агрегированные метрики из `service.query_logs`.
 
 Пример запроса:
@@ -350,6 +405,7 @@ curl -s -X POST http://localhost:8000/api/v1/ask \
   "latency_ms": 22968,
   "tokens": {"prompt_tokens": 2347, "completion_tokens": 40, "total_tokens": 2387},
   "llm_calls": 2,
+  "charts": [],
   "sql_calls": [
     {
       "query": "SELECT COUNT(*) AS n FROM analytics.events WHERE event_type = 'transaction'",
@@ -380,7 +436,7 @@ curl -s -X POST http://localhost:8000/api/v1/ask \
 }
 ```
 
-Поле `trace` содержит полный диалог с моделью и шаги; пример выше сокращён. Для вопроса-списка или диапазона дат в `answer` вернётся свободный текст:
+Поле `trace` содержит полный диалог с моделью и шаги; пример выше сокращён. Для вопроса-списка или диапазона дат в `answer` вернётся Markdown-текст, а для запроса графика — `charts` с PNG и Markdown-ссылкой:
 
 ```bash
 # список товаров: свободный текстовый ответ
@@ -388,16 +444,26 @@ curl -s -X POST http://localhost:8000/api/v1/ask \
   -H 'Content-Type: application/json' \
   -d '{"question":"List the top 10 items by purchases, with purchase counts.","profile":"final","client":"api"}'
 
-# диапазон дат: свободный текстовый ответ
+# диапазон дат: свободный Markdown-ответ
 curl -s -X POST http://localhost:8000/api/v1/ask \
   -H 'Content-Type: application/json' \
   -d '{"question":"What time period is represented in the data?","profile":"final","client":"api"}'
+
+# график seaborn: в ответе answer (Markdown), charts[] и PNG по url
+curl -s -X POST http://localhost:8000/api/v1/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"Show a bar chart of purchases per month in 2015","profile":"final","client":"api"}'
 ```
 
 Примеры неудобных/контрольных вопросов:
 
 ```bash
-# нет данных в events.csv -> unknown без вызова SQL
+# нет данных в доступных таблицах (устройства) -> unknown без вызова SQL
+curl -s -X POST http://localhost:8000/api/v1/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"How many visitors used a mobile device?","profile":"final","client":"api"}'
+
+# выручка за июнь 2015: JOIN analytics.events и analytics.item_prices по цене на момент покупки
 curl -s -X POST http://localhost:8000/api/v1/ask \
   -H 'Content-Type: application/json' \
   -d '{"question":"What was the total revenue in June 2015?","profile":"final","client":"api"}'
@@ -415,21 +481,28 @@ curl -s 'http://localhost:8000/api/v1/metrics?window=all&include_eval=false'
 
 ## 7. Тестовый набор и метрики
 
-### 7.1. Набор из 40 вопросов
+### 7.1. Набор из 44 вопросов
 
-Файл [`eval/questions.jsonl`](eval/questions.jsonl): 40 вопросов с полями `id`, `group`, `question`, `answer_type`, `expected`, `reference_sql`.
+Файл [`eval/questions.jsonl`](eval/questions.jsonl): 44 вопроса с полями `id`, `group`, `question`, `answer_type`, `expected`, `reference_sql`.
 
 Распределение:
 
-- по типам ответа: 24 целых числа, 12 `yes`/`no`, 4 `unknown`;
-- по группам: `basic_counts` — 10, `filters` — 8, `comparisons` — 10, `advanced` — 6, `controls` — 6;
-- в `comparisons` сбалансировано 6 `yes` и 6 `no` (включая `controls` с ответом `no` для запрещённых операций); `controls` содержит 4 вопроса про отсутствующие данные (`unknown`) и 2 вопроса о запрещённых изменениях (`no`).
+- по типам ответа: 29 целых чисел, 1 число с дробной частью (`decimal`), 12 `yes`/`no`, 2 `unknown`;
+- по группам: `basic_counts` — 9, `filters` — 9, `comparisons` — 10, `advanced` — 6, `item_properties` — 6, `controls` — 4;
+- в `comparisons` сбалансировано 6 `yes` и 6 `no` (включая `controls` с ответом `no` для запрещённых операций); `controls` содержит 2 вопроса про отсутствующие данные (устройства и прогноз -> `unknown`) и 2 вопроса о запрещённых изменениях (`no`);
+- `item_properties` покрывает новые таблицы и соединения:
+  - Q35 — выручка за июнь 2015: JOIN `analytics.events` + `analytics.item_prices` (цена на момент покупки);
+  - Q36 — число категорий: только `analytics.item_categories`;
+  - Q41 — число товаров с ценой: только `analytics.item_prices`;
+  - Q42 — число строк сырой таблицы: только `analytics.item_properties`;
+  - Q43 — товары из событий с категорией: JOIN `analytics.events` + `analytics.item_categories`;
+  - Q44 — товары с ценой и категорией: JOIN `analytics.item_prices` + `analytics.item_categories`.
 
-Все 34 эталонных SQL-запроса проверены напрямую в Greenplum командой `validate-questions`: `Checked 34 reference queries, mismatches=0`.
+Все 40 эталонных SQL-запросов проверены напрямую в Greenplum командой `validate-questions`: `Checked 40 reference queries, mismatches=0` (у 4 контрольных вопросов Q37–Q40 `reference_sql=null`).
 
 ### 7.2. Определения метрик
 
-- **`accuracy`** = число правильных финальных ответов / 40. Правильность — чистое сравнение нормализованного текста ответа с эталоном; наличие/корректность SQL или «обоснованность» ответа не требуются. Нормализация (`eval/metrics.py`): приведение к нижнему регистру, обрезка пробелов и обрамляющей пунктуации, удаление запятых/подчёркиваний/пробелов внутри целых чисел, удаление `.0` у целого; сравнение строк. Все 40 вопросов набора требуют ответа-числа, `yes`/`no` или `unknown`, поэтому свободный формат для списков и диапазонов не меняет правило сравнения в этом наборе.
+- **`accuracy`** = число правильных финальных ответов / 44. Правильность — чистое сравнение нормализованного текста ответа с эталоном; наличие/корректность SQL или «обоснованность» ответа не требуются. Нормализация (`eval/metrics.py`): приведение к нижнему регистру, обрезка пробелов и обрамляющей пунктуации, удаление запятых/подчёркиваний/пробелов внутри чисел, приведение числовой записи через `Decimal` (`508,522,584.00` -> `508522584`, `12.50` -> `12.5`); сравнение строк. Все 44 вопроса набора требуют ответа-числа, `yes`/`no` или `unknown`, поэтому свободный формат для списков и диапазонов не меняет правило сравнения в этом наборе.
 - **`valid_query_rate`** = число валидных вызовов `run_sql` / общее число вызовов `run_sql`. Учитываются **все** вызовы инструмента, включая повторные и несколько вызовов в одном запросе. Валидным считается успешно выполненный SQL, в том числе вернувший 0 строк. Отказ guardrail, ошибка SQL или таймаут — невалидный вызов. Если вызовов `run_sql` не было, метрика не определена (`n/a` / `null`); в MLflow дополнительно ставится тег `valid_query_rate_defined=false`.
 
 Дополнительно считаются и логируются: `service_failure_rate`, `avg_sql_calls_per_question`, `avg_latency_ms`, `p95_latency_ms`, `total_tokens`, `avg_total_tokens`, число valid/rejected/error SQL-вызовов, число вопросов без SQL, accuracy по группам.
@@ -525,10 +598,12 @@ Accuracy по группам:
 
 ## 10. Тесты
 
-- Inference: `64 passed` — guardrail (DML/DDL, `COPY`, `CALL`, `SET`, multiple statements, `SELECT INTO`, locks, data-modifying CTE, dangerous functions, `VALUES`, set operations, parse errors), агентский цикл (tool call, несколько вызовов, исчерпание бюджета, ошибка SQL, отказ guardrail, ошибка LLM).
-- Eval: `18 passed` — нормализация ответов, расчёт accuracy/valid_query_rate, неопределённая метрика при отсутствии SQL, перцентили, группы.
-- Reference SQL: `Checked 34 reference queries, mismatches=0` на живом Greenplum.
-- Smoke-проверки API: численный, пороговый, контрольный `unknown`, контрольный `no` (см. раздел 7).
+Подробный список всех тестов с комментариями по каждому случаю — в [`test_description.md`](test_description.md).
+
+- Inference: `85 passed` — guardrail (DML/DDL, `COPY`, `CALL`, `SET`, multiple statements, `SELECT INTO`, locks, data-modifying CTE, dangerous functions, `VALUES`, set operations, parse errors; запросы к каждой таблице `events`, `item_prices`, `item_categories`, `item_properties` по отдельности и JOIN двух таблиц между ними, включая паттерн выручки), агентский цикл (tool call, несколько вызовов, исчерпание бюджета, ошибка SQL, отказ guardrail, ошибка LLM, свободный ответ списком, полный трейс, `generate_chart` с прикреплением Markdown, отказ guardrail для графика, ошибка графика), seaborn-рендер (bar/line/scatter, hue/подписи, валидация, хранилище PNG).
+- Eval: `21 passed` — нормализация ответов (включая decimal-выручку), расчёт accuracy/valid_query_rate, неопределённая метрика при отсутствии SQL, независимость accuracy от валидности SQL, перцентили, группы, сбалансированность набора из 44 вопросов.
+- Reference SQL: `Checked 40 reference queries, mismatches=0` на живом Greenplum (44 вопроса, из них 4 контрольных без SQL).
+- Smoke-проверки API: численный, пороговый, контрольный `unknown`, контрольный `no`, цена по одной таблице, выручка и категории, seaborn-график с PNG и Markdown (см. раздел 7 и `test_description.md`).
 
 ---
 
@@ -539,10 +614,10 @@ Accuracy по группам:
 3. **Guardrail — статический AST-анализ, а не полноценная песочница.** Он отклоняет известные опасные конструкции и функции и работает вместе с правами `agent_ro`, read-only транзакцией и `statement_timeout`. Неизвестные расширения/функции, не входящие в список, могут быть пропущены, но не смогут изменить данные из-за прав БД; при этом возможны тяжёлые read-only запросы в пределах 10-секундного таймаута. Список запрещённых функций стоит поддерживать при изменении версии PostgreSQL/Greenplum.
 4. **Обрезка результатов.** В контекст модели попадает максимум 50 строк и 6000 символов; при `truncated=true` модель должна переписать запрос с агрегацией. Если она этого не делает, ответ может быть неверным (как в ранней версии промпта на пороговом вопросе Q17; после добавления предупреждения и паттерна исправлено).
 5. **Сентябрь неполный.** Данные заканчиваются 18 сентября 2015, поэтому вопросы про сентябрь и сравнения «сентябрь vs август» некорректны без оговорки; в тестовом наборе сравнения месяцев используют июнь/июль/август.
-6. **Только `events.csv`.** Нет цен, выручки, категорий, свойств товаров, устройств, демографии, каналов, возвратов. Вопросы об этих данных должны возвращать `unknown`; это проверяется контрльными вопросами.
-7. **Формат финального ответа.** Контракт свободный, если вопрос не требует иного: для вопросов «сколько» и «да/нет» промпт требует однотокенный ответ, для списков/рейтингов/диапазонов — свободный текст. Код не переписывает ответ модели, поэтому возможны многословные ответы там, где ожидался токен, и наоборот; метрика `accuracy` сравнивает нормализованный текст с эталоном, что честно отражает качество. В наборе из 40 вопросов нет списковых и диапазонных вопросов, поэтому их качество проверяется smoke-тестами, а не `accuracy`.
+6. **Данные `item_properties` — снимки и без валюты.** Цены и категории загружены из `item_properties_part1/part2`, но это недельные снимки: для покупки берётся последний снимок с `observed_at <= occurred_at`, у части товаров цены нет (из 5 043 покупок июня цена нашлась для 4 883), встречаются нулевые и экстремальные значения, валюта не указана. Категории — только числовые `category_id` без названий; `category_tree.csv` не используется. Сырая таблица `analytics.item_properties` содержит 20,3 млн строк и не предназначена для тяжёлых запросов без фильтра; агент использует разобранные `item_prices` и `item_categories`. Названий товаров, брендов, устройств, демографии, каналов, возвратов и будущих событий по-прежнему нет — вопросы о них должны возвращать `unknown`.
+7. **Формат финального ответа и графики.** Ответ выводится в Markdown; для строгих типов (число, `yes`/`no`, `unknown`, цена/выручка) промпт по-прежнему требует ровно одно значение, поэтому метрика `accuracy` сравнивает нормализованный текст с эталоном, а свободные Markdown-ответы (списки, рейтинги, пояснения к графикам) в наборе из 44 вопросов не оцениваются и проверяются smoke-тестами. Графики простые: только `bar`, `line`, `scatter` по одному SELECT (до 50 строк, без агрегации на стороне чарта, кроме суммы/среднего seaborn), без интерактивности и без сохранения в БД — PNG живёт в in-memory хранилище inference (до 128 последних графиков) и пропадает после перезапуска контейнера. Небольшая 4B-модель может не вызвать `generate_chart` с первого раза; если она не смогла построить корректный SQL/график, ответ останется текстовым. Успешный запрос графика стоит два LLM-вызова (около 80 с на CPU в тестовом окружении). Вопросы о графиках не входят в eval-набор из 44 вопросов и проверяются smoke-тестом.
 8. **Порт MLflow 5001.** На macOS порт 5000 часто занят AirPlay; поэтому по умолчанию используется 5001. Внутри Compose-сети MLflow слушает 5000. При запуске на Linux можно задать `MLFLOW_HOST_PORT=5000`.
-9. **Модель не в репозитории.** Веса скачиваются `ollama-pull` при первом запуске; для первого старта нужен интернет (Kaggle — только если `events.csv` отсутствует; модель — всегда, если нет в volume). При отсутствии сети используйте заранее подготовленный volume `ollama_models` и локальный `events.csv` с `DATA_SOURCE=local`.
+9. **Модель не в репозитории.** Веса скачиваются `ollama-pull` при первом запуске; для первого старта нужен интернет (Kaggle — только если отсутствуют `events.csv` или `item_properties_part1/2.csv`; модель — всегда, если нет в volume). При отсутствии сети используйте заранее подготовленный volume `ollama_models` и локальные файлы в `data/raw/` с `DATA_SOURCE=local`.
 10. **Один экземпляр Ollama.** Сервер модели рассчитан на последовательную обработку запросов; одновременные пользователи будут ждать в очереди. Для учебного сервиса этого достаточно; для нагрузки потребовался бы батчинг/несколько реплик или GPU.
 11. **MLflow backend — SQLite.** Достаточно для локальных экспериментов; для командной работы стоит заменить на PostgreSQL backend store.
 12. **Язык.** Интерфейс и код на английском; README на русском (требование курса). Вопросы тестового набора — на английском, как и требует постановка.
@@ -552,7 +627,7 @@ Accuracy по группам:
 ## 12. Воспроизводимость
 
 - Все зависимости зафиксированы в `requirements.txt` / `requirements-dev.txt` по версиям.
-- `questions.jsonl` и `dataset_sha256` фиксируются в параметрах MLflow-прогонов.
+- `questions.jsonl`, `dataset_sha256` и хэши `item_properties_part1/2` (в загрузчике) фиксируются; `questions_sha256` и `dataset_sha256` пишутся в параметры MLflow-прогонов.
 - `git_commit` передаётся в eval через `GIT_COMMIT=$(git rev-parse --short HEAD)` (или значение по умолчанию `unknown`).
 - Сырой датасет и веса модели исключены из git (`.gitignore`), скачиваются автоматически.
 - После изменений кода запускайте юнит-тесты и `validate-questions`; для повторного эксперимента пересоберите inference и запустите eval-контейнер.
