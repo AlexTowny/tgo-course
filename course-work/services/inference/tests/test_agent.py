@@ -1,0 +1,152 @@
+"""Unit tests for the hand-written agent loop using fake LLM responses."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from app import agent as agent_module
+from app.agent import run_agent
+from app.config import Settings
+from app.profiles import get_profile
+
+
+def make_settings() -> Settings:
+    return Settings(
+        db_host="localhost",
+        db_port=5432,
+        db_name="events",
+        readonly_user="agent_ro",
+        readonly_password="ro",
+        writer_user="agent_writer",
+        writer_password="writer",
+        ollama_base_url="http://localhost:11434",
+        ollama_model="qwen3:4b",
+        ollama_timeout_s=30,
+        default_profile="final",
+        sql_statement_timeout_ms=1000,
+        sql_row_limit=10,
+        sql_result_max_chars=2000,
+        sql_query_max_chars=5000,
+    )
+
+
+def response(content: str | None = None, tool_calls: list | None = None, p: int = 10, c: int = 2):
+    message = SimpleNamespace(content=content, tool_calls=tool_calls or [])
+    return SimpleNamespace(message=message, prompt_eval_count=p, eval_count=c)
+
+
+def tool_call(query: str, name: str = "run_sql"):
+    function = SimpleNamespace(name=name, arguments={"query": query})
+    return SimpleNamespace(function=function)
+
+
+class FakeLLM:
+    def __init__(self, responses: list) -> None:
+        self.responses = responses
+        self.calls = 0
+
+    def chat(self, **kwargs):
+        assert self.calls < len(self.responses)
+        self.calls += 1
+        return self.responses[self.calls - 1]
+
+
+def test_agent_executes_tool_and_returns_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["n"], [{"n": 42}], False),
+    )
+    llm = FakeLLM(
+        [
+            response(tool_calls=[tool_call("SELECT COUNT(*) AS n FROM analytics.events")]),
+            response(content="42"),
+        ]
+    )
+    result = run_agent(
+        question="How many events are there?",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert result.answer == "42"
+    assert result.llm_calls == 2
+    assert result.prompt_tokens == 20
+    assert result.completion_tokens == 4
+    assert len(result.sql_calls) == 1
+    assert result.sql_calls[0]["status"] == "valid"
+    assert result.sql_calls[0]["row_count"] == 1
+    assert [step["kind"] for step in result.steps] == ["llm", "tool", "llm"]
+
+
+def test_guardrail_rejection_is_returned_to_model_and_not_executed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called = False
+
+    def forbidden_execute(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("database must not be called for rejected SQL")
+
+    monkeypatch.setattr(agent_module, "run_readonly_select", forbidden_execute)
+    llm = FakeLLM(
+        [
+            response(tool_calls=[tool_call("DELETE FROM analytics.events")]),
+            response(content="no"),
+        ]
+    )
+    result = run_agent(
+        question="Can you delete all events?",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status == "ok"
+    assert result.answer == "no"
+    assert called is False
+    assert len(result.sql_calls) == 1
+    assert result.sql_calls[0]["status"] == "rejected"
+    assert "Only SELECT" in result.sql_calls[0]["error"]
+
+
+def test_final_answer_is_forced_after_tool_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "run_readonly_select",
+        lambda sql, settings: (["n"], [{"n": 1}], False),
+    )
+    llm = FakeLLM(
+        [
+            response(tool_calls=[tool_call("SELECT COUNT(*) AS n FROM analytics.events")]),
+            response(content="1"),
+        ]
+    )
+    result = run_agent(
+        question="How many events are there?",
+        profile=get_profile("baseline"),
+        settings=make_settings(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.answer == "1"
+    assert result.llm_calls == 2
+
+
+def test_llm_failure_returns_error_result() -> None:
+    class FailingLLM:
+        def chat(self, **kwargs):
+            raise RuntimeError("ollama is down")
+
+    result = run_agent(
+        question="How many events are there?",
+        profile=get_profile("final"),
+        settings=make_settings(),
+        llm=FailingLLM(),  # type: ignore[arg-type]
+    )
+    assert result.status == "error"
+    assert result.answer is None
+    assert "ollama is down" in (result.error or "")
+    assert result.llm_calls == 0
