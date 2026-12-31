@@ -228,7 +228,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--profiles",
-        default=os.getenv("EVAL_PROFILES", "baseline,prompt_v2,final"),
+        default=os.getenv("EVAL_PROFILES", "baseline,prompt_v2,prompt_v2_temp0,final"),
         help="Comma-separated inference profiles",
     )
     parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS)

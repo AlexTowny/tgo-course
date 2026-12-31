@@ -6,7 +6,7 @@ This document lists every automated and integration check in the project, explai
 
 | Suite | Location | Command | Collected tests |
 |---|---|---|---:|
-| Inference unit tests | `services/inference/tests/` | `cd services/inference && uv run --python 3.12 --with-requirements requirements-dev.txt pytest -q tests` | 93 |
+| Inference unit tests | `services/inference/tests/` | `cd services/inference && uv run --python 3.12 --with-requirements requirements-dev.txt pytest -q tests` | 95 |
 | Evaluation metrics unit tests | `eval/tests/` | `cd eval && uv run --python 3.12 --with-requirements requirements.txt pytest -q tests` | 31 |
 | Reference SQL against Greenplum | `eval/validate_questions.py` + `validate_chart_questions.py` | `docker-compose --profile tools run --rm --build validate-questions` / `validate-chart-questions` | 40 SQL + 4 control questions; 10 chart queries |
 | API/UI smoke checks | manual `curl` / Streamlit | see section 5 below | 9 scenarios |
@@ -90,7 +90,15 @@ These tests exercise `app/charts.py`, which renders PNG charts with seaborn/matp
 | `test_chart_store_escapes_brackets_in_markdown_title` | Saves a chart whose title contains `[2015]`. | Verifies square brackets are replaced with parentheses in the generated Markdown image alt text so the image syntax stays valid. |
 | `test_chart_png_endpoint_serves_stored_chart_and_404_for_missing` | Saves a PNG in `chart_store` and calls the FastAPI `get_chart` endpoint handler. | Confirms `200 image/png`, exact body bytes, `Cache-Control: private, max-age=300`, and `404` for an unknown or expired chart id. |
 
-### 1.3. Agent loop — `test_agent.py`
+### 1.3. Profiles — `test_profiles.py`
+
+| Test | What it checks | Comment |
+|---|---|---|
+| `test_final_uses_prompt_v2_configuration` | Compares `get_profile("final")` with `get_profile("prompt_v2")`. | Confirms the final profile now uses the better prompt_v2 settings: v2 prompt, temperature 0.6, top_p 0.95, four SQL rounds, same context/output limits. |
+| `test_previous_final_configuration_is_prompt_v2_temp0` | Checks the renamed deterministic profile. | Confirms `prompt_v2_temp0` keeps the old final settings (temperature 0.0, top_p 0.9, six rounds) and the four profile names are exactly `baseline`, `prompt_v2`, `prompt_v2_temp0`, `final`. |
+
+### 1.4. Agent loop — `test_agent.py`
+
 
 These tests drive `run_agent` with `FakeLLM` objects and monkeypatched `run_readonly_select`, so they verify orchestration only (no model, no database). `FakeLLM` records the `tools` list passed to every chat call, which confirms both `run_sql` and `generate_chart` are exposed. Each fake response records prompt/eval token counts, and tool calls are simulated with `run_sql`-shaped objects.
 

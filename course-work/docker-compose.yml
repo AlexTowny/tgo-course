@@ -191,7 +191,7 @@ services:
       INFERENCE_URL: http://inference:8000
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_EXPERIMENT: ${MLFLOW_EXPERIMENT:-retailrocket-agent-eval}
-      EVAL_PROFILES: ${EVAL_PROFILES:-baseline,prompt_v2,final}
+      EVAL_PROFILES: ${EVAL_PROFILES:-baseline,prompt_v2,prompt_v2_temp0,final}
       EVAL_OUTPUT_DIR: /results
       EVAL_REQUEST_TIMEOUT_S: ${EVAL_REQUEST_TIMEOUT_S:-300}
       DATASET_SHA256: ${EXPECTED_SHA256:-3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7}
@@ -227,7 +227,7 @@ services:
       INFERENCE_URL: http://inference:8000
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_CHART_EXPERIMENT: ${MLFLOW_CHART_EXPERIMENT:-retailrocket-agent-chart-eval}
-      CHART_EVAL_PROFILES: ${CHART_EVAL_PROFILES:-baseline,prompt_v2,final}
+      CHART_EVAL_PROFILES: ${CHART_EVAL_PROFILES:-baseline,prompt_v2,prompt_v2_temp0,final}
       EVAL_OUTPUT_DIR: /results
       EVAL_REQUEST_TIMEOUT_S: ${EVAL_REQUEST_TIMEOUT_S:-300}
       DATASET_SHA256: ${EXPECTED_SHA256:-3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7}

@@ -208,7 +208,7 @@ course-work/
 │   │   │   ├── agent.py              # собственный tool-calling цикл: run_sql и generate_chart
 │   │   │   ├── charts.py             # seaborn-рендер PNG (bar/line/scatter) и in-memory хранилище графиков
 │   │   │   ├── prompts.py            # системные промпты v1 и v2
-│   │   │   ├── profiles.py           # профили baseline / prompt_v2 / final
+│   │   │   ├── profiles.py           # профили baseline / prompt_v2 / prompt_v2_temp0 / final
 │   │   │   ├── sql_guard.py          # AST-guardrail на sqlglot
 │   │   │   ├── db.py                 # read-only выполнение, сериализация результата, логи, метрики
 │   │   │   ├── llm.py                # обёртка над Python-клиентом ollama
@@ -235,7 +235,7 @@ course-work/
 
 ### 4.1. Цикл обработки запроса
 
-1. `POST /api/v1/ask` валидирует вопрос и профиль (`baseline`, `prompt_v2`, `final`), фиксирует `request_id`, время и клиент (`ui`, `api`, `eval`).
+1. `POST /api/v1/ask` валидирует вопрос и профиль (`baseline`, `prompt_v2`, `prompt_v2_temp0`, `final`), фиксирует `request_id`, время и клиент (`ui`, `api`, `eval`).
 2. Inference формирует сообщения: `system` (версия промпта) + `user` (вопрос) и вызывает Ollama `/api/chat` с описанием инструментов `run_sql` и `generate_chart`.
 3. Модель возвращает либо `tool_calls` (`run_sql` с SQL-запросом или `generate_chart` с SQL и настройками графика), либо финальный Markdown-текст.
 4. Каждый вызов `run_sql` (включая повторные и множественные вызовы за один ответ модели) проходит через:
@@ -245,7 +245,7 @@ course-work/
    - сериализацию результата (до 50 строк, до 6000 символов; при обрезке — предупреждение `warning` и `truncated=true`).
 5. Результат в виде JSON (`ok`, `columns`, `rows`, `row_count`, `truncated`, при ошибке — `error_type` и `message`) добавляется в диалог как сообщение `tool`, после чего модель снова вызывается.
 6. Вызов `generate_chart` проходит тот же guardrail и read-only выполнение SQL; затем `app/charts.py` строит seaborn-график (bar/line/scatter) в PNG (matplotlib Agg), сохраняет его в in-memory `ChartStore` (до 128 последних графиков) и возвращает модели метаданные с `url` и Markdown-ссылкой. Сгенерированные графики автоматически дописываются к финальному ответу в виде `![title](/api/v1/charts/<id>.png)`.
-7. Если модель вернула обычный текст, он считается финальным ответом (в Markdown). Если исчерпан бюджет `max_tool_rounds` (4 для `baseline`/`prompt_v2`, 6 для `final`), инструменты отключаются и модель принудительно просят дать финальный ответ по уже полученным результатам (`_FINAL_INSTRUCTION`).
+7. Если модель вернула обычный текст, он считается финальным ответом (в Markdown). Если исчерпан бюджет `max_tool_rounds` (4 для `baseline`/`prompt_v2`/`final`, 6 для `prompt_v2_temp0`), инструменты отключаются и модель принудительно просят дать финальный ответ по уже полученным результатам (`_FINAL_INSTRUCTION`).
 8. Запрос и все шаги (`llm` и `tool`, включая `generate_chart`) атомарно пишутся в `service.query_logs` и `service.agent_steps` под ролью `agent_writer`.
 9. В ответе API в поле `trace` возвращается полный трейс: массив `messages` (системный промпт, вопрос, сообщения ассистента с `tool_calls`, результаты инструмента и финальный ответ) и массив `steps` с длительностью и токенами каждого шага. UI показывает его внизу экрана под катом **Full LLM trace (messages and steps)**. Трейс формируется в памяти на время запроса и не содержит паролей или DSN.
 
@@ -255,9 +255,10 @@ course-work/
 |---|---|---:|---:|---:|---:|---:|---|
 | `baseline` | v1 (короткий) | 0.6 | 0.95 | 4 | 4096 | 512 | false |
 | `prompt_v2` | v2 (схема, определения, правила, формат ответа, паттерны) | 0.6 | 0.95 | 4 | 4096 | 512 | false |
-| `final` | v2 | 0.0 | 0.9 | 6 | 4096 | 512 | false |
+| `prompt_v2_temp0` | v2, детерминированное декодирование (бывший `final`) | 0.0 | 0.9 | 6 | 4096 | 512 | false |
+| `final` | v2, та же конфигурация, что и `prompt_v2` | 0.6 | 0.95 | 4 | 4096 | 512 | false |
 
-Во всех профилях используется `qwen3:4b-instruct`. `final` — профиль по умолчанию для UI и API (`DEFAULT_PROFILE=final`).
+Во всех профилях используется `qwen3:4b-instruct`. `final` — профиль по умолчанию для UI и API (`DEFAULT_PROFILE=final`) и теперь использует лучшую конфигурацию `prompt_v2`; детерминированный вариант вынесен в `prompt_v2_temp0`.
 
 ### 4.3. Guardrail SQL
 
@@ -408,7 +409,7 @@ docker-compose up -d --build inference
 docker-compose --profile tools run --rm --build validate-questions
 
 # прогнать оценку (все три профиля) и записать в MLflow
-docker-compose --profile eval run --rm eval --profiles baseline,prompt_v2,final
+docker-compose --profile eval run --rm eval --profiles baseline,prompt_v2,prompt_v2_temp0,final
 
 # выгрузить завершённые MLflow-прогоны в mlflow/export/
 docker-compose --profile tools run --rm --build mlflow-export
@@ -718,7 +719,7 @@ Chart accuracy по группам:
 
 Подробный список всех тестов с комментариями по каждому случаю — в [`test_description.md`](test_description.md).
 
-- Inference: `93 passed` — guardrail (DML/DDL, `COPY`, `CALL`, `SET`, multiple statements, `SELECT INTO`, locks, data-modifying CTE, dangerous functions, `VALUES`, set operations, parse errors; запросы к каждой таблице `events`, `item_prices`, `item_categories`, `item_properties` по отдельности и JOIN двух таблиц между ними, включая паттерн выручки), агентский цикл (tool call, несколько вызовов, исчерпание бюджета, ошибка SQL, отказ guardrail, ошибка LLM, свободный ответ списком, полный трейс, `generate_chart` с прикреплением Markdown, отказ guardrail для графика, ошибка графика, невалидные аргументы, усечённый результат, SQL-ошибка графика, несколько графиков по порядку и дедупликация Markdown), seaborn-рендер (bar/line/scatter, hue/подписи, валидация, хранилище PNG, экранирование заголовка, HTTP-эндпоинт PNG и 404 для неизвестного id).
+- Inference: `95 passed` — guardrail (DML/DDL, `COPY`, `CALL`, `SET`, multiple statements, `SELECT INTO`, locks, data-modifying CTE, dangerous functions, `VALUES`, set operations, parse errors; запросы к каждой таблице `events`, `item_prices`, `item_categories`, `item_properties` по отдельности и JOIN двух таблиц между ними, включая паттерн выручки), агентский цикл (tool call, несколько вызовов, исчерпание бюджета, ошибка SQL, отказ guardrail, ошибка LLM, свободный ответ списком, полный трейс, `generate_chart` с прикреплением Markdown, отказ guardrail для графика, ошибка графика, невалидные аргументы, усечённый результат, SQL-ошибка графика, несколько графиков по порядку и дедупликация Markdown), seaborn-рендер (bar/line/scatter, hue/подписи, валидация, хранилище PNG, экранирование заголовка, HTTP-эндпоинт PNG и 404 для неизвестного id).
 - Eval: `31 passed` — 21 тест метрик 44 вопросов (нормализация ответов включая decimal-выручку, accuracy/valid_query_rate, неопределённая метрика без SQL, перцентили, группы, сбалансированность набора) и 10 тестов chart-eval (набор из 10 вопросов, нормализация осей/дат, сравнение данных с эталонным SQL, hue/swap, сопоставление вызова `generate_chart` с графиком, агрегация метрик).
 - Reference SQL: `Checked 40 reference queries, mismatches=0` на живом Greenplum (44 текстовых вопроса, из них 4 контрольных без SQL) и `Checked 10 chart reference queries, mismatches=0` для 10 графиковых вопросов.
 - Chart-eval: `run_chart_eval.py` оценивает 10 графиковых вопросов по вызову `generate_chart` (тип графика, hue, число точек, совпадение данных с эталонным SQL в Greenplum, PNG, Markdown) и логирует прогоны в MLflow-эксперимент `retailrocket-agent-chart-eval`.
