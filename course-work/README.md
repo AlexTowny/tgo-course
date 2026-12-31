@@ -304,7 +304,7 @@ Greenplum, база `events`:
 ### 5.1. Требования
 
 - Docker и Docker Compose (в тестовом окружении использовался `docker-compose`; эквивалентно `docker compose`).
-- Минимум ~8 ГБ RAM для комфортной работы Ollama и Greenplum (целевая машина — CPU, 16 ГБ RAM).
+- Минимум ~8 ГБ RAM для комфортной работы Ollama и Greenplum (целевая машина — CPU, 16 ГБ RAM). В `docker-compose.yml` заданы лимиты long-running сервисов: Greenplum 2 CPU/2 ГБ, Ollama 6 CPU/6 ГБ, MLflow 1 CPU/1 ГБ, inference 2 CPU/1 ГБ, UI 1 CPU/512 МБ; Docker VM в тестовом окружении — 8 CPU/8 ГБ RAM.
 - Свободные порты на хосте: `5432`, `5001`, `8000`, `8501` (при конфликте переопределяются в `.env`). Порт Ollama на хост не публикуется.
 
 ### 5.2. Одна команда
@@ -596,7 +596,7 @@ curl -s 'http://localhost:8000/api/v1/metrics?window=all&include_eval=false'
 
 ### 7.3. Результаты экспериментов
 
-Условия прогона (коммит `3e9e158`, датасет из 44 текстовых + 10 графиковых вопросов): Apple M5, Ollama запущен нативно на macOS и использует Metal GPU (`ollama ps` — `100% GPU`), Docker VM Colima 8 CPU / 16 ГБ RAM; inference обращается к Ollama по `http://host.docker.internal:11434`. Промпт v2 содержит схему, `DEFINITIONS`, `TOOL RULES` (включая правила CTE/даты и месячной выручки), `ANSWER FORMAT`, `WORKFLOW`, `QUERY PATTERNS` (включая шаблон **Monthly revenue**). `final` не дублируется в eval: его конфигурация совпадает с `prompt_v2`, поэтому в таблице три уникальных варианта (`baseline`, `prompt_v2`, `prompt_v2_temp0`).
+Условия прогона (коммит `3e9e158`, датасет из 44 текстовых + 10 графиковых вопросов): Apple M5, Ollama запущен нативно на macOS и использует Metal GPU (`ollama ps` — `100% GPU`), Docker VM Colima 8 CPU / 8 ГБ RAM; inference обращается к Ollama по `http://host.docker.internal:11434`. Промпт v2 содержит схему, `DEFINITIONS`, `TOOL RULES` (включая правила CTE/даты и месячной выручки), `ANSWER FORMAT`, `WORKFLOW`, `QUERY PATTERNS` (включая шаблон **Monthly revenue**). `final` не дублируется в eval: его конфигурация совпадает с `prompt_v2`, поэтому в таблице три уникальных варианта (`baseline`, `prompt_v2`, `prompt_v2_temp0`).
 
 Основной набор, 44 вопроса:
 
