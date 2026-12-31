@@ -1,0 +1,77 @@
+{
+  "run_id": "c044debec634453cb9e5b2b1b3c1157b",
+  "profile": "baseline",
+  "params": {
+    "profile": "baseline",
+    "model": "qwen3:4b-instruct",
+    "prompt_version": "v1",
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "max_tool_rounds": 4,
+    "num_ctx": 4096,
+    "max_output_tokens": 512,
+    "think": "false",
+    "total_questions": 10,
+    "questions_sha256": "16e18b2c325577d22f5effbe076f5e3e9791eee5624aed23e1af1f2958736a27",
+    "dataset_sha256": "3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7",
+    "git_commit": "3e9e158"
+  },
+  "metrics": {
+    "total_questions": 10,
+    "correct_charts": 5,
+    "chart_accuracy": 0.5,
+    "status_ok_rate": 1.0,
+    "tool_called_rate": 1.0,
+    "chart_generated_rate": 0.9,
+    "sql_valid_rate": 0.9,
+    "chart_type_ok_rate": 0.9,
+    "hue_ok_rate": 0.9,
+    "rows_count_ok_rate": 0.8,
+    "data_match_rate": 0.5,
+    "png_ok_rate": 0.9,
+    "markdown_ok_rate": 0.9,
+    "service_failure_rate": 0.0,
+    "avg_chart_calls_per_question": 1.1,
+    "total_chart_tool_calls": 11,
+    "invalid_chart_tool_calls": 2,
+    "avg_latency_ms": 15992.7,
+    "p95_latency_ms": 58183.0,
+    "total_tokens": 39068,
+    "avg_total_tokens": 3906.8,
+    "group_accuracy": {
+      "categories": {
+        "correct": 0,
+        "total": 1,
+        "accuracy": 0.0
+      },
+      "events_comparison": {
+        "correct": 1,
+        "total": 2,
+        "accuracy": 0.5
+      },
+      "events_ranking": {
+        "correct": 0,
+        "total": 1,
+        "accuracy": 0.0
+      },
+      "events_scatter": {
+        "correct": 0,
+        "total": 1,
+        "accuracy": 0.0
+      },
+      "events_trends": {
+        "correct": 2,
+        "total": 2,
+        "accuracy": 1.0
+      },
+      "prices": {
+        "correct": 2,
+        "total": 3,
+        "accuracy": 0.6667
+      }
+    },
+    "generated_at": "2026-12-31T00:46:15.999120+00:00",
+    "profile": "baseline"
+  },
+  "run_name": "baseline-charts-20261231T004616Z"
+}

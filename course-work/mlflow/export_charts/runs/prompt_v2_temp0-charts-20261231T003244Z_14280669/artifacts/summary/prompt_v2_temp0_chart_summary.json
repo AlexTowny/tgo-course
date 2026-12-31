@@ -1,0 +1,77 @@
+{
+  "run_id": "14280669cbda487ba02cddf2a85ca8f9",
+  "profile": "prompt_v2_temp0",
+  "params": {
+    "profile": "prompt_v2_temp0",
+    "model": "qwen3:4b-instruct",
+    "prompt_version": "v2",
+    "temperature": 0.0,
+    "top_p": 0.9,
+    "max_tool_rounds": 6,
+    "num_ctx": 4096,
+    "max_output_tokens": 512,
+    "think": "false",
+    "total_questions": 10,
+    "questions_sha256": "16e18b2c325577d22f5effbe076f5e3e9791eee5624aed23e1af1f2958736a27",
+    "dataset_sha256": "3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7",
+    "git_commit": "23dbfe6"
+  },
+  "metrics": {
+    "total_questions": 10,
+    "correct_charts": 7,
+    "chart_accuracy": 0.7,
+    "status_ok_rate": 1.0,
+    "tool_called_rate": 1.0,
+    "chart_generated_rate": 1.0,
+    "sql_valid_rate": 1.0,
+    "chart_type_ok_rate": 1.0,
+    "hue_ok_rate": 1.0,
+    "rows_count_ok_rate": 0.9,
+    "data_match_rate": 0.7,
+    "png_ok_rate": 1.0,
+    "markdown_ok_rate": 1.0,
+    "service_failure_rate": 0.0,
+    "avg_chart_calls_per_question": 1.0,
+    "total_chart_tool_calls": 10,
+    "invalid_chart_tool_calls": 0,
+    "avg_latency_ms": 12520.2,
+    "p95_latency_ms": 17109.0,
+    "total_tokens": 60299,
+    "avg_total_tokens": 6029.9,
+    "group_accuracy": {
+      "categories": {
+        "correct": 1,
+        "total": 1,
+        "accuracy": 1.0
+      },
+      "events_comparison": {
+        "correct": 1,
+        "total": 2,
+        "accuracy": 0.5
+      },
+      "events_ranking": {
+        "correct": 1,
+        "total": 1,
+        "accuracy": 1.0
+      },
+      "events_scatter": {
+        "correct": 0,
+        "total": 1,
+        "accuracy": 0.0
+      },
+      "events_trends": {
+        "correct": 2,
+        "total": 2,
+        "accuracy": 1.0
+      },
+      "prices": {
+        "correct": 2,
+        "total": 3,
+        "accuracy": 0.6667
+      }
+    },
+    "generated_at": "2026-12-31T00:32:44.099044+00:00",
+    "profile": "prompt_v2_temp0"
+  },
+  "run_name": "prompt_v2_temp0-charts-20261231T003244Z"
+}

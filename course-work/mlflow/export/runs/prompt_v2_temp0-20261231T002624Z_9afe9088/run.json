@@ -1,0 +1,53 @@
+{
+  "run_id": "9afe908827a943dc8906a672f59485f2",
+  "run_name": "prompt_v2_temp0-20261231T002624Z",
+  "status": "FINISHED",
+  "start_time": 1798676784497,
+  "end_time": 1798676784600,
+  "params": {
+    "profile": "prompt_v2_temp0",
+    "model": "qwen3:4b-instruct",
+    "prompt_version": "v2",
+    "temperature": "0.0",
+    "top_p": "0.9",
+    "max_tool_rounds": "6",
+    "num_ctx": "4096",
+    "max_output_tokens": "512",
+    "think": "false",
+    "total_questions": "44",
+    "questions_sha256": "a0d5b12f513c975b6a8301180c5a6b73a45e76d59c2454de5ac0ae8dc214670c",
+    "dataset_sha256": "3745aa83238b1e6d44d8fda209807899f420084398f94ddf745f3cbcfecbf9e7",
+    "git_commit": "23dbfe6"
+  },
+  "metrics": {
+    "accuracy": 0.7273,
+    "valid_query_rate": 1.0,
+    "service_failure_rate": 0.0,
+    "avg_sql_calls_per_question": 0.84,
+    "avg_latency_ms": 4641.2,
+    "p95_latency_ms": 10945.0,
+    "total_tokens": 221793.0,
+    "avg_total_tokens": 5040.8,
+    "total_sql_calls": 37.0,
+    "valid_sql_calls": 37.0,
+    "rejected_sql_calls": 0.0,
+    "error_sql_calls": 0.0,
+    "questions_without_sql": 8.0,
+    "accuracy_advanced": 0.6667,
+    "accuracy_basic_counts": 0.7,
+    "accuracy_comparisons": 0.7,
+    "accuracy_controls": 0.5,
+    "accuracy_filters": 0.875,
+    "accuracy_item_properties": 0.8333
+  },
+  "tags": {
+    "mlflow.user": "root",
+    "mlflow.source.name": "run_eval.py",
+    "mlflow.source.type": "LOCAL",
+    "mlflow.runName": "prompt_v2_temp0-20261231T002624Z",
+    "profile": "prompt_v2_temp0",
+    "stage": "evaluation",
+    "test_set": "retailrocket-events-item-properties-44-v1"
+  },
+  "artifact_path": "runs/prompt_v2_temp0-20261231T002624Z_9afe9088/artifacts"
+}
