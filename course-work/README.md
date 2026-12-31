@@ -409,7 +409,7 @@ docker-compose up -d --build inference
 docker-compose --profile tools run --rm --build validate-questions
 
 # прогнать оценку (все три профиля) и записать в MLflow
-docker-compose --profile eval run --rm eval --profiles baseline,prompt_v2,prompt_v2_temp0,final
+docker-compose --profile eval run --rm eval --profiles baseline,prompt_v2,prompt_v2_temp0
 
 # выгрузить завершённые MLflow-прогоны в mlflow/export/
 docker-compose --profile tools run --rm --build mlflow-export
